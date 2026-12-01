@@ -719,7 +719,7 @@ function renderDetail(user) {
     ]))}
     ${block('当前周期 AI 剩余次数',`<p class="quota-cycle">${quotaCycle}</p><div class="balance-grid">${quotas.map(([label,amount]) =>
       `<div class="balance"><span>${esc(label)}</span><span><b>${amount??'—'}</b>${amount==null?'':'<small>次</small>'}</span></div>`).join('')}</div>`)}
-    ${block('赠送与共享权益',table(['权益内容','来源','取得时间','价格','周期','生效状态','剩余量'],userGiftRows(user)))}
+    ${block('赠送与共享权益',`<p class="form-text"><a href="#/benefit-tasks/${user.id}">查看单人下发记录</a></p>`+table(['权益内容','来源','取得时间','价格','周期','生效状态','剩余量'],userGiftRows(user)))}
     ${block('历史订阅与加油包',table(['类型','套餐或加油包','购买时间','到期时间','支付状态'],userPlanHistory(user)))}</div>`;
   }
   main.innerHTML = crumb('用户管理','用户详情',normalUserTitle) + pageHead('用户详情',button('返回','back-detail')+button('查看订单','orders-for','primary'),'新增') + `
@@ -1356,8 +1356,8 @@ const planOpeningTiers=new Map([['open-plus','Plus'],['open-pro','Pro']]);
 const isPlanOpening=entry=>planOpeningTiers.has(entry.item);
 const benefitKey='parallens-review-benefits-v1';
 const benefitSeeds=[
- {id:'BT-1001',uid:'PL1001',name:'客服补偿 · AI 次数包',purpose:'客服补偿',item:'ai',duration:'',unit:'',quantity:'30',method:'优惠券',deadline:'2026-12-20',limit:'1',created:'2026-11-18 08:40 UTC',issued:'2026-11-18 08:42 UTC',redeemedAt:'2026-11-19 09:00 UTC',status:'发放完成',redemption:'已使用'},
- {id:'BT-1002',uid:'PL1001',name:'活动赠送 · AI 次数包',purpose:'活动福利',item:'ai',quantity:'50',method:'兑换码',deadline:'2026-12-20',limit:'1',created:'2026-11-19 06:20 UTC',issued:'',status:'发放失败',redemption:'—',reason:'模拟接口超时'}
+ {id:'BT-1001',uid:'PL1001',name:'客服补偿 · AI 次数包',purpose:'客服补偿',item:'ai',duration:'',unit:'',quantity:'30',method:'账号权益券',deadline:isoToday(30),limit:'1',created:'2026-11-18 08:40 UTC',issued:'2026-11-18 08:42 UTC',redeemedAt:'2026-11-19 09:00 UTC',status:'发放完成',redemption:'已使用'},
+ {id:'BT-1002',uid:'PL1001',name:'活动赠送 · AI 次数包',purpose:'活动福利',item:'ai',quantity:'50',method:'账号直接发放',deadline:'',limit:'1',created:'2026-11-19 06:20 UTC',issued:'',status:'发放失败',redemption:'—',reason:'模拟接口超时'}
 ];
 let benefitTasks=readStore(benefitKey,benefitSeeds);
 let benefitTaskFilter='';
@@ -1378,17 +1378,36 @@ function choiceCard(title,desc,action,id,selected) {
   return `<button type="button" class="choice-card" data-action="${action}" data-id="${esc(id)}" aria-pressed="${selected}"><strong>${esc(title)}</strong><small>${esc(desc)}</small></button>`;
 }
 function benefitAmount(entry) {
+  if(isPlanOpening(entry)) return planOpeningDays(entry)+' 天';
   const item=benefitItems[entry.item];
   if (!item) return '—';
   if (item.kind==='duration') return entry.duration?entry.duration+' '+entry.unit:'—';
   return entry.quantity?entry.quantity+' '+item.unit:'—';
 }
+const directGrant='账号直接发放';
+const accountVoucher='账号权益券';
+const isVoucher=entry=>entry.method===accountVoucher;
+const isLegacyGrant=entry=>['优惠券','兑换码'].includes(entry.method);
+const voucherDeadline=entry=>entry.deadline?Date.parse(entry.deadline+'T00:00:00Z')+DAY:NaN;
+function voucherState(entry,row=entry) {
+  const status=row.state||entry.status;
+  if (!isVoucher(entry)) return '—';
+  if (status==='待下发') return '待发放';
+  if (status!=='发放完成') return '—';
+  if (row.revokedAt) return '已撤回';
+  if (row.redeemedAt) return '已启用';
+  return voucherDeadline(entry)<=Date.now()?'已过期':'待启用';
+}
 function benefitTiming(entry) {
-  return entry.item?'核销后发放独立权益，入账时间按权益规则':'—';
+  if(isVoucher(entry)) return '发至账号，领取后生效';
+  return isPlanOpening(entry)?'确认后立即开通':'任务执行成功后立即入账';
+}
+function benefitLabel(entry) {
+  return isPlanOpening(entry)?planOpeningTiers.get(entry.item)+' 主套餐':benefitItems[entry.item]?.label||'—';
 }
 function freshBenefit(user) {
   return {uid:user.id,id:'',name:'',item:'',purpose:'',duration:'30',unit:'天',quantity:'',
-    term:'30',customDays:'',planReason:'',method:'优惠券',deadline:isoToday(30),limit:'1',step:0,error:''};
+    term:'30',customDays:'',planReason:'',method:directGrant,deadline:isoToday(30),limit:'1',step:0,error:''};
 }
 function benefitContentFields(entry,itemField=select('item','权益项',
   [all('请选择'),...activityBenefitItems.map(([key,data])=>[key,data.label])],entry.item,'required')) {
@@ -1401,18 +1420,23 @@ function benefitContentFields(entry,itemField=select('item','权益项',
       ${input('purpose','用途',entry.purpose,'placeholder="如：客服补偿" maxlength="100" required')}
     </div>`);
 }
-function benefitMethodChoices(method,action,codeDescription) {
+function benefitMethodChoices(entry,action) {
+  const plan=isPlanOpening(entry);
   return `<div class="compare-cards">
-    ${choiceCard('优惠券','发到 App 我的优惠券',action,'优惠券',method==='优惠券')}
-    ${choiceCard('兑换码',codeDescription,action,'兑换码',method==='兑换码')}
+    ${choiceCard(plan?'直接开通':directGrant,plan?'确认后立即生效并计时':'执行成功后立即入账',action,directGrant,entry.method===directGrant)}
+    ${choiceCard(accountVoucher,plan?'用户领取并启用后开始计时':'用户领取后入账或生效',action,accountVoucher,isVoucher(entry))}
   </div>`;
+}
+function benefitDeadlineField(entry) {
+  return isVoucher(entry)?`<div class="form-space" style="max-width:310px">${input('deadline','启用截止日期（UTC）',entry.deadline,'type="date" required')}
+    <p class="form-text">截止日期包含当天。权益券仅供该账号启用一次。</p></div>`:'';
 }
 function singleBenefitItemField(entry,canOpenPlan) {
   if (!canOpenPlan) return select('item','权益项',
     [all('请选择'),...activityBenefitItems.map(([key,item])=>[key,item.label])],entry.item,'required');
   return `<label class="field"><span class="label">权益项</span><select class="control" name="item" required>
     ${option('','请选择',entry.item)}
-    <optgroup label="主套餐 · 直接开通">
+    <optgroup label="主套餐">
       ${[...planOpeningTiers].map(([key,tier])=>option(key,tier,entry.item)).join('')}
     </optgroup>
     <optgroup label="加油包 · 活动权益">
@@ -1424,37 +1448,32 @@ function planOpeningDays(entry) {
 }
 function benefitFields(entry,canOpenPlan) {
   const itemField=singleBenefitItemField(entry,canOpenPlan);
-  if (isPlanOpening(entry)) return commercialSection('主套餐开通',`<div class="form-grid two">
+  if (isPlanOpening(entry)) return `<div class="stack">${commercialSection('主套餐赠送',`<div class="form-grid two">
     ${itemField}
     ${select('term','有效期',[['30','30 天'],['365','365 天'],['custom','自定义天数']],entry.term)}
     ${entry.term==='custom'?input('customDays','有效天数',entry.customDays,'type="number" min="1" max="1000" step="1"'):''}
-    <div class="wide">${input('planReason','开通原因',entry.planReason,'maxlength="100" placeholder="如：设备售后补偿"')}</div>
-  </div>`);
+    <div class="wide">${input('planReason','赠送原因',entry.planReason,'maxlength="100" placeholder="如：设备售后补偿"')}</div>
+  </div>`)}${commercialSection('发放方式',benefitMethodChoices(entry,'benefit-method')+benefitDeadlineField(entry))}</div>`;
   if (!isActivityBenefit(entry.item)&&!entry.id) return commercialSection('权益内容',`<div class="form-grid two">${itemField}</div>`);
-  const isCode=entry.method==='兑换码';
   return `<div class="stack">${benefitContentFields(entry,itemField)}
-    ${commercialSection('发放方式',`${benefitMethodChoices(entry.method,'benefit-method','生成专属兑换码，导出后交给用户在 App 兑换')}
-    <div class="form-grid two form-space">${input('deadline',batchDeadlineLabel(entry)+'（UTC）',entry.deadline,'type="date" required')}
-      ${isCode?'<div class="readonly-box small">仅限该账号兑换 1 次</div>':input('limit','同账号限领次数',entry.limit,'type="number" min="1" required')}</div>`)}
+    ${commercialSection('发放方式',benefitMethodChoices(entry,'benefit-method')+benefitDeadlineField(entry))}
   </div>`;
 }
 function benefitReview(entry) {
-  if (isPlanOpening(entry)) {
-    const days=planOpeningDays(entry);
-    return commercialSection('确认开通主套餐',shoppingSummary([
-      ['套餐档位',planOpeningTiers.get(entry.item)],['有效期',days+' 天'],
-      ['预计到期时间',utcDisplay(new Date(Date.now()+days*DAY).toISOString().slice(0,16))],
-      ['开通原因',entry.planReason.trim()]
-    ]));
-  }
-  const duplicate=benefitTasks.some(task=>task.id!==entry.id&&task.uid===entry.uid&&task.item===entry.item&&task.status==='发放完成');
-  return `<div class="stack">${commercialSection('确认下发配置',shoppingSummary([
-    ['任务名称',entry.name],['权益',benefitItems[entry.item].label],['数量或时长',benefitAmount(entry)],
-    ['发放方式',entry.method],['截止日期',entry.deadline+' UTC'],['限领',entry.method==='兑换码'?'仅限指定账号兑换 1 次':entry.limit+' 次'],['用途',entry.purpose],
-    ['预计生效',benefitTiming(entry)]
+  const plan=isPlanOpening(entry);
+  const directPlan=plan&&!isVoucher(entry);
+  const duplicate=benefitTasks.some(task=>task.id!==entry.id&&task.uid===entry.uid&&task.item===entry.item&&
+    task.status==='发放完成'&&(!plan||voucherState(task)==='待启用'));
+  return `<div class="stack">${commercialSection('确认权益配置',shoppingSummary([
+    ['任务名称',plan?benefitLabel(entry)+'赠送':entry.name],['权益',benefitLabel(entry)],
+    [plan?'套餐时长':'数量',benefitAmount(entry)],['发放方式',directPlan?'直接开通':entry.method],
+    ...(isVoucher(entry)?[['启用截止日期',entry.deadline+' UTC（含当天）']]:[]),
+    ...(directPlan?[['预计到期时间',utcDisplay(new Date(Date.now()+planOpeningDays(entry)*DAY).toISOString().slice(0,16))]]:[]),
+    [plan?'赠送原因':'用途',plan?entry.planReason:entry.purpose],['生效规则',benefitTiming(entry)]
   ]))}
-    ${duplicate?'<div class="callout warn">该账号已有同类权益发放记录。请核对后再下发。</div>':''}
-    <div class="callout">本次操作会生成演示任务和结果记录。</div></div>`;
+    ${duplicate?'<div class="callout warn">该账号已有同类权益发放记录，请核对后再确认。</div>':''}
+    ${plan&&isVoucher(entry)?'<div class="callout">发券后主套餐仍按当前权益展示。用户领取并启用时再次校验资格，套餐时长从实际启用时开始。</div>':''}
+  </div>`;
 }
 function renderBenefit(user) {
   if (!benefit||benefit.uid!==user.id) benefit=freshBenefit(user);
@@ -1463,17 +1482,16 @@ function renderBenefit(user) {
   const planIneligible=planOpeningIssue(user);
   const canOpenPlan=!entry.id&&!planIneligible;
   if (!entry.step&&!canOpenPlan&&isPlanOpening(entry)) entry.item='';
-  const direct=isPlanOpening(entry);
-  const submitLabel=direct?'确认开通':entry.method==='兑换码'?'确认生成兑换码':'确认模拟下发';
+  const submitLabel=isVoucher(entry)?'确认发放权益券':isPlanOpening(entry)?'确认开通':'确认直接发放';
   main.innerHTML=crumb('用户管理','权益下发',normalUserTitle)+pageHead(entry.id?'编辑活动权益下发':'权益下发',
-    `<a class="button" href="#/benefit-tasks/${user.id}">活动下发记录</a>`,'新增')+`
+    `<a class="button" href="#/benefit-tasks/${user.id}">权益下发记录</a>`,'新增')+`
     <div class="commercial-shell">${commercialSteps(['配置权益','预览并确认'],entry.step)}
     <form id="benefit-form" novalidate>
       <div class="commercial-layout">
         ${entry.step?benefitReview(entry):benefitFields(entry,canOpenPlan)}
         <aside class="panel commercial-section commercial-side"><h3>发放对象</h3>${shoppingSummary([
           ['用户 ID',user.id],['邮箱',user.email],['区域',user.region],['当前套餐',currentPlanText(user)],
-          ['主套餐开通',planIneligible?'当前不可开通':'符合资格'],['权益归属','观鸟线 · 账号级']
+          ['主套餐赠送',planIneligible?'当前不可赠送':'符合资格'],['权益归属','观鸟线 · 账号级']
         ])}${planIneligible?`<p class="form-text">${esc(planIneligible)}</p>`:''}</aside>
       </div>
       <div class="panel wizard-footer commercial-actions">
@@ -1499,7 +1517,9 @@ function validateBenefit(entry,partial=false) {
     if (issue) return issue;
     const days=planOpeningDays(entry);
     if (!Number.isInteger(days)||days<1||days>1000) return '有效天数须为 1–1000 的整数。';
-    return entry.planReason?.trim()?'':'请填写开通原因。';
+    if(!entry.planReason?.trim()) return '请填写赠送原因。';
+    if(isVoucher(entry)&&!(voucherDeadline(entry)>Date.now())) return '启用截止日期须为今天或以后。';
+    return '';
   }
   if (!entry.item&&!partial) return '请选择权益项。';
   return validateBenefitConfig(entry,partial);
@@ -1511,8 +1531,8 @@ function validateBenefitConfig(entry,partial=false) {
   if (!isActivityBenefit(entry.item)||!entry.purpose.trim()) return '请选择权益并填写用途。';
   const amount=Number(entry.quantity);
   if (!Number.isInteger(amount)||amount<1) return '权益数量须为大于 0 的整数。';
-  if (!entry.deadline||entry.deadline<isoToday()) return '领取或兑换截止日期须为今天或以后。';
-  if (entry.method!=='兑换码'&&(!Number.isInteger(Number(entry.limit))||Number(entry.limit)<1)) return '限领次数须为大于 0 的整数。';
+  if (isLegacyGrant(entry)) return '历史发放方式仅供查看，请使用首期方式新建。';
+  if (isVoucher(entry)&&!(voucherDeadline(entry)>Date.now())) return '启用截止日期须为今天或以后。';
   return '';
 }
 function benefitError(message) {
@@ -1527,105 +1547,174 @@ function previewBenefit() {
   benefit.error='';benefit.step=1;renderBenefit(memberById(benefit.uid));
 }
 function taskRecord(entry,status,base) {
+  benefitTasks=readStore(benefitKey,benefitTasks);
   const id=base?.id||'BT-'+(Math.max(1000,...benefitTasks.map(task=>Number(task.id.slice(3))))+1);
   const time=timestamp();
-  const data={
-    id,uid:entry.uid,name:entry.name.trim(),purpose:entry.purpose.trim(),item:entry.item,
-    duration:entry.duration,unit:entry.unit,quantity:entry.quantity,method:entry.method,deadline:entry.deadline,
-    limit:entry.method==='兑换码'?'1':entry.limit,created:base?.created||time,status,issued:status==='发放完成'?time:'',
-    redemption:status==='发放完成'?(entry.method==='兑换码'?'未兑换':'未使用'):'—'
-  };
-  if (status==='发放完成'&&entry.method==='兑换码') data.code='DEMO-'+id.slice(3)+'-'+entry.uid.slice(2);
-  benefitTasks=base?benefitTasks.map(task=>task.id===id?data:task):[data,...benefitTasks];
-  writeStore(benefitKey,benefitTasks);
-  return data;
+  const plan=isPlanOpening(entry);
+  const issued=status==='发放完成'?time:'';
+  const data={id,uid:entry.uid,name:plan?benefitLabel(entry)+'赠送':entry.name.trim(),
+    purpose:plan?entry.planReason.trim():entry.purpose.trim(),item:entry.item,
+    term:entry.term,customDays:entry.customDays,quantity:entry.quantity,method:entry.method,
+    deadline:isVoucher(entry)?entry.deadline:'',created:base?.created||time,status,issued,
+    redeemedAt:issued&&!isVoucher(entry)?time:''};
+  return saveSingleTask(data)?data:null;
+}
+function saveSingleTask(task) {
+  const latest=readStore(benefitKey,benefitTasks);
+  const next=latest.some(entry=>entry.id===task.id)?latest.map(entry=>entry.id===task.id?task:entry):[task,...latest];
+  try {localStorage.setItem(benefitKey,JSON.stringify(next));}
+  catch {notify('记录保存失败，请检查浏览器存储后重试。','warning');return false;}
+  benefitTasks=next;
+  return true;
 }
 function saveBenefit(status) {
+  if(!benefit) return;
   collectBenefit();
   const error=validateBenefit(benefit,status==='草稿');
   if (error) {benefitError(error);return;}
-  if (isPlanOpening(benefit)) {savePlanOpening(benefit);return;}
+  if (isPlanOpening(benefit)&&!isVoucher(benefit)) {savePlanOpening(benefit);return;}
   const existing=taskById(benefit.id);
   if (existing&&existing.status!=='草稿') {notify('该任务已处理');return;}
   const record=taskRecord(benefit,status,existing);
+  if(!record) return;
   benefit=null;
   benefitTaskFilter='';
   go('#/benefit-tasks/'+record.uid);
-  notify(status==='草稿'?'草稿已保存':record.method==='兑换码'?'兑换码已生成，可在记录中导出':'模拟下发完成');
+  notify(status==='草稿'?'草稿已保存':isVoucher(record)?'权益券已发放，等待用户启用':'加油包已模拟入账');
 }
 function benefitTaskActions(task) {
-  return linkAction('查看','view-benefit-task',task.id)+
-    (task.status==='草稿'?linkAction('编辑','edit-benefit-task',task.id)+(!validateBenefit(task)?linkAction('预览下发','run-benefit-task',task.id):'')+linkAction('删除','delete-benefit-task',task.id,'danger'):'')+
-    (task.status==='发放失败'&&isActivityBenefit(task.item)?linkAction('重试','retry-benefit-task',task.id):'')+
-    (task.code?linkAction('导出兑换码','export-benefit-code',task.id):'');
+  const view=linkAction('查看','view-benefit-task',task.id);
+  if(isLegacyGrant(task)) return view;
+  if(task.status==='草稿') return view+linkAction('编辑','edit-benefit-task',task.id)+
+    (!validateBenefit(task)?linkAction('预览下发','run-benefit-task',task.id):'')+
+    linkAction('删除','delete-benefit-task',task.id,'danger');
+  if(task.status==='发放失败'&&isActivityBenefit(task.item)) return view+linkAction('重试','retry-benefit-task',task.id);
+  return voucherState(task)==='待启用'?view+linkAction('App 权益预览','preview-voucher',task.id):view;
 }
 function renderBenefitTasks(user) {
   const records=benefitTasks.filter(task=>task.uid===user.id&&(!benefitTaskFilter||task.status===benefitTaskFilter));
   const rows=records.map(task=>[
-    task.name,task.id,task.method,benefitItems[task.item]?.label||'—',benefitAmount(task),
-    htmlCell(tag(task.status,task.status==='发放失败'?'red':task.status==='发放完成'?'green':'')),task.redemption,task.created,
+    task.name,task.id,benefitMethodLabel(task),benefitLabel(task),benefitAmount(task),
+    htmlCell(tag(task.status,task.status==='发放失败'?'red':task.status==='发放完成'?'green':'')),isLegacyGrant(task)?task.redemption:voucherState(task),task.created,
     htmlCell(benefitTaskActions(task),'actions')
   ]);
   main.innerHTML=crumb('用户管理','权益下发记录',normalUserTitle)+pageHead('权益下发记录',
     button('新建权益下发','new-benefit', 'primary')+ `<a class="button" href="#/users">返回用户列表</a>`,'新增')+`
     <section class="panel filters"><div class="split"><div><strong>${esc(user.id)}</strong> <span class="small muted">${esc(user.email)} · 观鸟线</span></div>
       ${select('benefit-status','任务状态',[all('全部'),'草稿','发放完成','发放失败'],benefitTaskFilter,'data-benefit-filter')}</div></section>
-    <section class="panel">${table(['任务名称','任务编号','方式','权益','数量或时长','任务状态','领取 / 核销','创建时间',{html:'操作',cls:'actions'}],rows)}
+    <section class="panel">${table(['任务名称','任务编号','方式','权益','数量或时长','任务状态','权益券状态','创建时间',{html:'操作',cls:'actions'}],rows)}
     <div class="pager">共 ${records.length} 条</div></section>`;
 }
+function benefitMethodLabel(task) {
+  return isLegacyGrant(task)?task.method+'（历史）':task.method;
+}
+function voucherTimes(task,row=task) {
+  const opened=planOpenings.find(record=>record.taskId===task.id);
+  return [['启用截止日期',isVoucher(task)?task.deadline+' UTC（含当天）':'—'],
+    ['实际启用时间',row.redeemedAt],['权益生效时间',row.redeemedAt],
+    ['权益到期时间',opened?utcDisplay(opened.endAt.slice(0,16)):'—'],
+    ['最近启用失败原因',row.activationError],['撤回时间',row.revokedAt]];
+}
 function viewBenefitTask(task) {
+  const canRevoke=voucherState(task)==='待启用';
   showDialog('权益下发详情',shoppingSummary([
     ['任务编号',task.id],['任务名称',task.name],['用户 ID',task.uid],['产品线','观鸟线'],['归属','账号级'],
-    ['发放方式',task.method],['权益',benefitItems[task.item]?.label],['数量或时长',benefitAmount(task)],
-    ['任务状态',task.status],['领取或核销',task.redemption],['失败原因',task.reason],['用途',task.purpose],
-    ['创建时间',task.created],['发放时间',task.issued],['截止日期',task.deadline],['操作人','演示运营'],
-    ['演示兑换码',task.code]
-  ]));
+    ['发放方式',benefitMethodLabel(task)],['权益',benefitLabel(task)],['数量或时长',benefitAmount(task)],
+    ['任务状态',task.status],['权益券状态',isLegacyGrant(task)?task.redemption:voucherState(task)],
+    ['发放失败原因',task.reason],['用途',task.purpose],['创建时间',task.created],['发放时间',task.issued],
+    ...voucherTimes(task),['操作人','演示运营']
+  ]),canRevoke?'撤回权益券':'',canRevoke?()=>updateVoucher(task.id,task.uid,true):null,true,canRevoke);
+}
+function previewVoucher(task,row=task) {
+  const uid=row.uid||task.uid;
+  showDialog('App 权益预览',`<div class="plan-eligibility"><span>账号权益券</span><strong>${esc(benefitLabel(task))} · ${esc(benefitAmount(task))}</strong></div>
+    ${shoppingSummary([['用户 ID',uid],['权益券状态',voucherState(task,row)],
+      ['启用截止日期（UTC）',task.deadline],['生效说明',isPlanOpening(task)?'领取并启用后开始计时':'领取后入账']])}
+    <p class="error form-space" id="voucher-error" hidden></p>`,
+    '领取并启用',()=>updateVoucher(task.id,uid,false));
+}
+function updateVoucher(id,uid,revoke) {
+  const batch=id.startsWith('BP-');
+  const latest=readStore(batch?batchKey:benefitKey,batch?batchTasks:benefitTasks);
+  const task=latest.find(entry=>entry.id===id);
+  const row=batch?task?.recipients.find(entry=>entry.uid===uid):task?.uid===uid?task:null;
+  if(!row||voucherState(task,row)!=='待启用') {
+    notify('权益券状态已变化，请重新查看。','warning');
+    render();
+    return;
+  }
+  const user=memberById(uid);
+  planOpenings=readStore(planOpenKey,planOpenings);
+  const prior=planOpenings.find(entry=>entry.taskId===id&&entry.uid===uid);
+  if(revoke&&prior) {notify('权益已启用，请刷新原记录。','warning');return false;}
+  const issue=revoke||prior?'':isPlanOpening(task)?planOpeningIssue(user):canUseBenefit(user)?'':'当前账号不可用。';
+  if(!revoke&&!issue&&isPlanOpening(task)&&!prior&&!recordPlanOpening(user,task,id)) return false;
+  const time=timestamp();
+  const updated={...row,activationError:issue||row.activationError,
+    ...(revoke?{revokedAt:time}:issue?{}:{redeemedAt:prior?utcDisplay(prior.openedAt.slice(0,16)):time})};
+  const saved=batch?persistBatchTasks(latest.map(entry=>entry.id===id?{
+    ...task,recipients:task.recipients.map(member=>member.uid===uid?updated:member)
+  }:entry)):saveSingleTask(updated);
+  if(!saved) return false;
+  if(issue) {
+    const error=modal.querySelector('#voucher-error');
+    error.textContent=issue+' 权益券保留至原启用截止时间。';
+    error.hidden=false;
+    render();
+    return false;
+  }
+  render();
+  notify(revoke?'已撤回权益券':'已模拟领取并启用');
 }
 function retryBenefitTask(task) {
   if (task.status!=='发放失败') return;
   showDialog('重试权益下发',`<p>重试 ${esc(task.id)}，沿用同一任务编号和发放对象。</p>`,'确认重试',()=>{
     const error=validateBenefit(task);
     if(error){notify(error);return false;}
-    taskRecord(task,'发放完成',task);render();notify('模拟重试完成');
+    if(!taskRecord(task,'发放完成',task)) return false;
+    render();notify('模拟重试完成');
   });
 }
 
 function planOpeningIssue(user) {
   if (!canUseBenefit(user)) return '当前账号不可用。';
-  if (user.status==='订阅中') return '当前付费订阅仍有效。关闭自动续费的用户，到期前也不可开通主套餐。';
-  if (user.status==='试用中') return '当前试用仍有效，请在试用结束后核对开通资格。';
+  if (user.status==='订阅中') return '当前付费套餐仍有效。已取消自动续费的账号也须等套餐到期。';
+  if (user.status==='试用中') return '当前试用仍有效，暂不可启用。';
+  if (user.status==='赠送'||planOpenings.some(record=>record.uid===user.id&&Date.parse(record.endAt)>Date.now()))
+    return '当前已有有效赠送主套餐，暂不可启用。';
   if (user.status!=='Free'||planOpenings.some(record=>record.uid===user.id))
-    return '该账号有到期或赠送套餐记录，开通资格待研发联调确认。';
+    return '该账号有历史到期套餐，开通资格待联调确认。';
   return '';
 }
-function savePlanOpening(entry) {
-  const user=memberById(entry.uid);
+function recordPlanOpening(user,entry,taskId='') {
   const days=planOpeningDays(entry);
   const now=new Date();
-  const record={uid:user.id,tier:planOpeningTiers.get(entry.item),days,reason:entry.planReason.trim(),
+  const record={uid:user.id,tier:planOpeningTiers.get(entry.item),days,
+    reason:(entry.planReason||entry.purpose).trim(),taskId,
     openedAt:now.toISOString(),endAt:new Date(now.getTime()+days*DAY).toISOString(),operator:'演示运营'};
   const updated=[record,...planOpenings];
   try {localStorage.setItem(planOpenKey,JSON.stringify(updated));}
-  catch {benefitError('开通记录保存失败，请重试。');return;}
+  catch {notify('开通结果保存失败，请查询原记录后重试。','warning');return false;}
   planOpenings=updated;
   applyPlanOpening(user,record);
+  return true;
+}
+function savePlanOpening(entry) {
+  const user=memberById(entry.uid);
+  if(!recordPlanOpening(user,entry)) return;
   benefit=null;
   detailBack='#/users';
   detailTab='plan';
   go('#/users/'+user.id);
   notify('主套餐已模拟开通');
 }
-
 const batchKey='parallens-review-batch-benefits-v1';
 const batchParent={label:'权益下发',url:'#/batch-benefits'};
 const batchSteps=['选择对象','配置权益','确认下发'];
 const batchStates=['待下发','发放完成','部分失败','发放失败','已跳过'];
-const batchCodeStates={'待下发':'待生成','发放完成':'生成成功','发放失败':'生成失败'};
-const batchCodePath='运营导出兑换码并分发，用户在 App 输入兑换码完成兑换。';
 const batchSeeds=[{
   id:'BP-1001',name:'观鸟客服补偿',sourceLabel:'G002 · 观鸟客服补偿名单',region:'',
-  item:'ai',quantity:'30',purpose:'客服补偿',limit:'1',method:'优惠券',deadline:isoToday(30),
+  item:'ai',quantity:'30',purpose:'客服补偿',limit:'1',method:accountVoucher,deadline:isoToday(30),
   created:'2026-11-20 08:40 UTC',issued:'2026-11-20 08:42 UTC',scheduledAt:'',runAt:0,inputCount:3,
   duplicates:0,excluded:[],
   recipients:[
@@ -1642,7 +1731,7 @@ const batchById=id=>batchTasks.find(task=>task.id===id);
 
 function freshBatch() {
   return {step:0,error:'',source:'group',groupId:'',region:'',ids:'',fileName:'',report:null,
-    name:'',item:'',purpose:'',quantity:'',duration:'30',unit:'天',method:'优惠券',limit:'1',
+    name:'',item:'',purpose:'',quantity:'',duration:'30',unit:'天',method:accountVoucher,limit:'1',
     deadline:isoToday(30),timing:'now',scheduledAt:''};
 }
 function buildBatchReport(entry) {
@@ -1709,24 +1798,13 @@ function batchTargetFields(entry) {
     ${entry.report?batchAccountPreview(entry.report):''}
   `);
 }
-function batchDeadlineLabel(task) {
-  return task.method==='兑换码'?'兑换截止日期':'领取截止日期';
-}
-function batchTimingAction(task) {
-  return task.method==='兑换码'?'生成':'下发';
-}
 function batchConfigFields(entry) {
-  const isCode=entry.method==='兑换码';
-  const action=batchTimingAction(entry);
   return `<div class="stack">${benefitContentFields(entry)}
-    ${commercialSection('发放设置',`${benefitMethodChoices(entry.method,'batch-method','为名单账号生成专属码，生成后可导出')}
+    ${commercialSection('发放设置',`${benefitMethodChoices(entry,'batch-method')}
     <div class="form-grid two form-space">
-      ${select('timing',isCode?'生成时间':'发放时间',[['now','立即'+action],['schedule','定时'+action]],entry.timing)}
-      ${entry.timing==='schedule'?input('scheduledAt',action+'日期和时刻（UTC）',entry.scheduledAt,'type="datetime-local"'):''}
-      ${input('deadline',batchDeadlineLabel(entry)+'（UTC）',entry.deadline,'type="date"')}
-      ${isCode?'<div class="readonly-box small">每个账号生成 1 枚专属码，可兑换 1 次</div>':
-        input('limit','同账号限领次数',entry.limit,'type="number" min="1"')}
-    </div>`)}
+      ${select('timing','发放时间',[['now','立即发放'],['schedule','定时发放']],entry.timing)}
+      ${entry.timing==='schedule'?input('scheduledAt','发放日期和时刻（UTC）',entry.scheduledAt,'type="datetime-local"'):''}
+    </div>${benefitDeadlineField(entry)}`)}
   </div>`;
 }
 function batchDuplicateCount(entry) {
@@ -1737,33 +1815,30 @@ function batchDuplicateCount(entry) {
   return entry.report.accounts.filter(user=>prior.has(user.id)).length;
 }
 function batchReview(entry) {
-  const isCode=entry.method==='兑换码';
-  const action=batchTimingAction(entry);
   const duplicates=batchDuplicateCount(entry);
   return `<div class="stack">
     ${duplicates?`<div class="callout warn">${duplicates} 个目标账号已有同类权益任务记录，请核对后确认。</div>`:''}
     ${commercialSection('确认权益配置',shoppingSummary([
-      ['任务名称',entry.name],['发放方式',entry.method],['权益',benefitItems[entry.item].label],['每账号数量或时长',benefitAmount(entry)],
-      [isCode?'生成时间':'发放时间',entry.timing==='schedule'?utcDisplay(entry.scheduledAt):'立即'+action],[batchDeadlineLabel(entry),entry.deadline+' UTC'],
-      [entry.method==='兑换码'?'兑换限制':'同账号限领',entry.method==='兑换码'?'每账号 1 枚，仅限本人兑换 1 次':entry.limit+' 次'],
+      ['任务名称',entry.name],['发放方式',entry.method],['权益',benefitLabel(entry)],['每账号数量',benefitAmount(entry)],
+      ['发放时间',entry.timing==='schedule'?utcDisplay(entry.scheduledAt):'立即发放'],
+      ...(isVoucher(entry)?[['启用截止日期',entry.deadline+' UTC（含当天）']]:[]),
       ['用途',entry.purpose],['权益生效',benefitTiming(entry)]
     ]))}
-    ${commercialSection(isCode?'确认适用名单':'确认发放名单',batchAccountPreview(entry.report,isCode))}
-    <div class="callout">确认后锁定名单。${isCode?batchCodePath:'优惠券发到 App 的「我的优惠券」。'}</div>
+    ${commercialSection('确认发放名单',batchAccountPreview(entry.report))}
+    <div class="callout">确认后锁定名单，执行时再次校验账号资格与权限。</div>
   </div>`;
 }
 function renderBatchEditor() {
   if(!batchDraft) batchDraft=freshBatch();
   const entry=batchDraft;
-  const isCode=entry.method==='兑换码';
   const content=[batchTargetFields,batchConfigFields,batchReview][entry.step](entry);
   main.innerHTML=crumb('运营管理','新建批量下发',batchParent)+pageHead('新建批量下发')+
     `<div class="commercial-shell">${commercialSteps(batchSteps,entry.step)}
     <form id="batch-form" novalidate>
       <div class="commercial-layout">${content}
-        <aside class="panel commercial-section commercial-side"><h3>${isCode?'生成摘要':'下发摘要'}</h3>
+        <aside class="panel commercial-section commercial-side"><h3>下发摘要</h3>
           ${shoppingSummary([['APP 类型','Parallens'],['产品线','观鸟线'],['权益归属','账号级'],
-            ['发放区域',entry.region||'全部区域'],['名单来源',entry.report?.sourceLabel],[isCode?'适用账号':'待发账号',entry.report?entry.report.accounts.length+' 人':'—'],
+            ['发放区域',entry.region||'全部区域'],['名单来源',entry.report?.sourceLabel],['待发账号',entry.report?entry.report.accounts.length+' 人':'—'],
             ...(entry.report&&entry.step===1?[['已去重',entry.report.duplicates],['已排除',entry.report.excluded.length]]:[])])}
         </aside>
       </div>
@@ -1771,7 +1846,7 @@ function renderBatchEditor() {
         <div><p class="error" id="batch-error" role="alert" ${entry.error?'':'hidden'}>${esc(entry.error)}</p>
         <a class="small" href="#/batch-benefits">返回下发任务</a></div>
         <div class="button-row">${entry.step?button('上一步','batch-back'):''}
-          <button class="button primary" type="submit">${['校验名单','预览配置',isCode?'确认生成兑换码':'确认模拟下发'][entry.step]}</button></div>
+          <button class="button primary" type="submit">${['校验名单','预览配置',isVoucher(entry)?'确认发放权益券':'确认直接发放'][entry.step]}</button></div>
       </div>
     </form></div>`;
 }
@@ -1785,11 +1860,11 @@ function showBatchError(message) {
   error.textContent=message;error.hidden=!message;
 }
 function validateBatchConfig(entry) {
-  const issue=validateBenefitConfig(entry.method==='兑换码'?{...entry,limit:'1'}:entry);
+  const issue=validateBenefitConfig(entry);
   if(issue) return issue;
   if(entry.timing==='schedule') {
-    if(!(atUtc(entry.scheduledAt)>Date.now())) return '请选择未来的 UTC '+batchTimingAction(entry)+'时刻。';
-    if(entry.deadline<entry.scheduledAt.slice(0,10)) return batchDeadlineLabel(entry)+'须为'+batchTimingAction(entry)+'当天或之后。';
+    if(!(atUtc(entry.scheduledAt)>Date.now())) return '请选择未来的 UTC 发放时刻。';
+    if(isVoucher(entry)&&!(voucherDeadline(entry)>atUtc(entry.scheduledAt))) return '启用截止日期须为发放当天或之后。';
   }
   return '';
 }
@@ -1832,7 +1907,7 @@ function confirmBatch(entry) {
   const task={
     id:'BP-'+(Math.max(1000,...latest.map(row=>Number(row.id.slice(3))))+1),
     name:entry.name.trim(),item:entry.item,quantity:entry.quantity,duration:entry.duration,unit:entry.unit,
-    method:entry.method,purpose:entry.purpose.trim(),deadline:entry.deadline,limit:entry.method==='兑换码'?'1':entry.limit,region:entry.region,
+    method:entry.method,purpose:entry.purpose.trim(),deadline:isVoucher(entry)?entry.deadline:'',region:entry.region,
     scheduledAt:entry.timing==='schedule'?entry.scheduledAt:'',created:timestamp(),issued:'',
     runAt:entry.timing==='schedule'?atUtc(entry.scheduledAt):Date.now()+700,
     sourceGroupId:entry.source==='group'?entry.groupId:'',
@@ -1852,11 +1927,8 @@ function batchStatus(task) {
   if(skipped===task.recipients.length) return '已跳过';
   return failed+skipped===0?'发放完成':failed+skipped===task.recipients.length?'发放失败':'部分失败';
 }
-function batchStateLabel(task,state) {
-  return task.method==='兑换码'?(batchCodeStates[state]||state):state;
-}
 function batchStatusTag(task,state) {
-  return tag(batchStateLabel(task,state),{'待下发':'blue','发放完成':'green','部分失败':'orange','发放失败':'red'}[state]||'');
+  return tag(state,{'待下发':'blue','发放完成':'green','部分失败':'orange','发放失败':'red'}[state]||'');
 }
 function scheduleBatchExecution() {
   clearTimeout(batchTimer);
@@ -1870,20 +1942,15 @@ function scheduleBatchExecution() {
 }
 function finishBatchRecipient(task,row,issuedAt,reason='') {
   if(reason) return {...row,state:'发放失败',attempts:row.attempts+1,reason};
-  const code=task.method==='兑换码'?(row.code||'DEMO-'+task.id+'-'+row.uid):undefined;
-  return {...row,state:'发放完成',attempts:row.attempts+1,reason:'',issuedAt,code};
-}
-function batchRedemption(task,row) {
-  if(row.state!=='发放完成') return '—';
-  if(row.redeemedAt) return task.method==='兑换码'?'已兑换':'已使用';
-  if(task.deadline<isoToday()) return '已过期';
-  return task.method==='兑换码'?'未兑换':'未使用';
+  return {...row,state:'发放完成',attempts:row.attempts+1,reason:'',issuedAt,
+    redeemedAt:isVoucher(task)?'':issuedAt};
 }
 function checkBatchRecipient(task,row) {
   const account=memberById(row.uid);
-  if(!isActivityBenefit(task.item)) return '活动权益仅支持独立加油包';
+  if(isLegacyGrant(task)) return '历史发放方式已关闭';
+  if(!isActivityBenefit(task.item)) return '批量权益仅支持独立加油包';
   if(!canUseBenefit(account)||task.region&&task.region!==account.region) return '账号不在可发放范围';
-  if(task.deadline<isoToday()) return batchDeadlineLabel(task)+'已过';
+  if(isVoucher(task)&&voucherDeadline(task)<=Date.now()) return '启用截止时间已过';
   return '';
 }
 function processBatchQueue() {
@@ -1895,7 +1962,7 @@ function processBatchQueue() {
     const tasks=batchTasks.map(task=>due.includes(task)?{...task,issued,recipients:task.recipients.map((row,index)=>{
       const issue=checkBatchRecipient(task,row);
       if(issue) return {...row,state:'已跳过',reason:issue};
-      const reason=index===1?(task.method==='兑换码'?'模拟生成接口超时':'模拟发放接口超时'):'';
+      const reason=index===1?'模拟发放接口明确失败':'';
       return finishBatchRecipient(task,row,issued,reason);
     })}:task);
     if(!persistBatchTasks(tasks)) return;
@@ -1905,18 +1972,18 @@ function processBatchQueue() {
 function renderBatchList() {
   const q=scope['batch-benefits'], f=applied['batch-benefits'];
   const records=batchTasks.filter(task=>includes(task.name,f.lookup)||includes(task.id,f.lookup))
-    .filter(task=>!f.state||batchStateLabel(task,batchStatus(task))===f.state);
+    .filter(task=>!f.state||batchStatus(task)===f.state);
   const rows=pageOf('batch-benefits',records).map(task=>[
     htmlCell(`<strong>${esc(task.name)}</strong><div class="small muted">${esc(task.id)}</div>`),
-    task.method,benefitItems[task.item]?.label,benefitAmount(task),task.recipients.length+' 人',
-    task.scheduledAt?utcDisplay(task.scheduledAt):'立即'+batchTimingAction(task),htmlCell(batchStatusTag(task,batchStatus(task))),task.created,
+    benefitMethodLabel(task),benefitLabel(task),benefitAmount(task),task.recipients.length+' 人',
+    task.scheduledAt?utcDisplay(task.scheduledAt):'立即发放',htmlCell(batchStatusTag(task,batchStatus(task))),task.created,
     htmlCell(`<a href="#/batch-benefits/${task.id}">查看</a>`,'actions')
   ]);
   main.innerHTML=crumb('运营管理','权益下发')+pageHead('权益下发',
     '<a class="button primary" href="#/batch-benefits/new">＋ 新建批量下发</a>')+
     `<form class="panel filters" data-search="batch-benefits"><div class="filter-top">
       ${input('lookup','任务名称或编号',q.lookup,'placeholder="输入任务名称或编号"')}
-      ${select('state','任务状态',[all('全部'),...batchStates,...Object.values(batchCodeStates)],q.state)}
+      ${select('state','任务状态',[all('全部'),...batchStates],q.state)}
     </div><div class="button-row filter-actions"><button class="button primary" type="submit">搜索</button>
       ${button('重置','reset-batches')}</div></form>
     <section class="panel" aria-label="批量下发任务">
@@ -1925,57 +1992,59 @@ function renderBatchList() {
     </section>`;
 }
 function renderBatchDetail(task) {
-  const isCode=task.method==='兑换码';
-  const canExport=isCode&&task.recipients.some(row=>row.state==='发放完成'&&row.code);
   const successes=task.recipients.filter(row=>row.state==='发放完成').length;
   const failures=task.recipients.filter(row=>row.state==='发放失败').length;
   const output=task.recipients.filter(row=>!batchResultFilter||row.state===batchResultFilter);
-  const status=batchStatus(task);
-  const canRetry=failures&&isActivityBenefit(task.item)&&task.deadline>=isoToday();
-  const title=isCode?'批量兑换码详情':'批量下发详情';
-  const resultLabel=isCode?'生成结果':'下发结果';
-  const filters=['待下发','发放完成','发放失败','已跳过'].map(state=>[state,batchStateLabel(task,state)]);
+  const canRetry=failures&&!isLegacyGrant(task)&&(!isVoucher(task)||voucherDeadline(task)>Date.now());
+  const usesVoucher=isVoucher(task);
+  const title='批量下发详情';
   main.innerHTML=crumb('运营管理',title,batchParent)+pageHead(title,
     '<a class="button" href="#/batch-benefits">返回下发任务</a>'+
-    (canExport?button('导出兑换码','export-batch-codes'): '')+
-    (canRetry?button(isCode?'重试生成':'重试失败账号','retry-batch','primary'):''))+
+    (canRetry?button('重试失败账号','retry-batch','primary'):''))+
     `<div class="commercial-shell commercial-layout"><div class="stack">
-      ${commercialSection(resultLabel,`<div class="split batch-result-heading"><strong>${esc(task.name)}</strong>${batchStatusTag(task,status)}</div>
-        ${isCode?`<p class="form-text">${batchCodePath}</p>`:''}
-        <div class="batch-counts execution" aria-label="${isCode?'生成统计':'下发统计'}">
-          <div><span>${isCode?'适用账号':'目标账号'}</span><strong>${task.recipients.length}</strong></div>
-          <div><span>${isCode?'已生成':'成功'}</span><strong>${successes}</strong></div>
-          <div><span>${isCode?'生成失败':'失败'}</span><strong>${failures}</strong></div>
+      ${commercialSection('下发结果',`<div class="split batch-result-heading"><strong>${esc(task.name)}</strong>${batchStatusTag(task,batchStatus(task))}</div>
+        <div class="batch-counts execution" aria-label="下发统计">
+          <div><span>目标账号</span><strong>${task.recipients.length}</strong></div>
+          <div><span>发放成功</span><strong>${successes}</strong></div>
+          <div><span>发放失败</span><strong>${failures}</strong></div>
           <div><span>跳过</span><strong>${task.recipients.filter(row=>row.state==='已跳过').length}</strong></div>
         </div>
-        <div class="batch-result-filter">${select('result',isCode?'生成状态':'账号发放状态',[all('全部'),...filters],batchResultFilter,'data-batch-result')}</div>
-        <div class="batch-result-table">${table([isCode?'适用用户 ID':'用户 ID','地区',isCode?'生成结果':'发放结果',isCode?'兑换状态':'领取状态',
-          ...(isCode?['兑换码']:[]),'尝试次数','失败原因'],output.map(row=>[
-          row.uid,row.region,htmlCell(batchStatusTag(task,row.state)),batchRedemption(task,row),
-          ...(isCode?[htmlCell(`<span class="batch-code">${esc(row.code||'—')}</span>`)]:[]),row.attempts,row.reason
-        ]))}</div>
+        <div class="batch-result-filter">${select('result','账号发放状态',[all('全部'),'待下发','发放完成','发放失败','已跳过'],batchResultFilter,'data-batch-result')}</div>
+        <div class="batch-result-table">${table(['用户 ID','地区','发放结果',usesVoucher?'权益券状态':'入账状态',
+          '尝试次数','原因',...(usesVoucher?[{html:'操作',cls:'actions'}]:[])],output.map(row=>{
+          const state=voucherState(task,row);
+          const actions=usesVoucher?[htmlCell(linkAction('查看','view-batch-recipient',row.uid)+
+            (state==='待启用'?linkAction('App 权益预览','preview-batch-voucher',row.uid):''),'actions')]:[];
+          return [row.uid,row.region,htmlCell(batchStatusTag(task,row.state)),usesVoucher?state:row.redeemedAt?'已入账':'—',
+            row.attempts,row.reason||row.activationError,...actions];
+        }))}</div>
         ${batchExcludedRows(task.excluded)}
       `)}
     </div><aside class="panel commercial-section commercial-side"><h3>任务信息</h3>
       ${shoppingSummary([['批次编号',task.id],['名单来源',task.sourceLabel],['发放区域',task.region||'全部区域'],
         ['输入账号数',task.inputCount],['已去重',task.duplicates],['已排除',task.excluded.length],
-        ['发放方式',task.method],['权益',benefitItems[task.item]?.label],['每账号',benefitAmount(task)],
-        [isCode?'同账号限兑':'同账号限领',task.limit+' 次'],[batchDeadlineLabel(task),task.deadline+' UTC'],
-        ['创建时间',task.created],[isCode?'生成时间':'下发时间',task.issued||utcDisplay(task.scheduledAt)],['最近重试时间',task.retried],
-        ...(isCode?[['最近导出时间',task.exportedAt]]:[]),['用途',task.purpose],['操作人','演示运营']])}
+        ['发放方式',benefitMethodLabel(task)],['权益',benefitLabel(task)],['每账号',benefitAmount(task)],
+        ...(usesVoucher?[['启用截止日期',task.deadline+' UTC（含当天）']]:[]),
+        ['创建时间',task.created],['发放时间',task.issued||utcDisplay(task.scheduledAt)],['最近重试时间',task.retried],
+        ['用途',task.purpose],['操作人','演示运营']])}
     </aside></div>`;
+}
+function viewBatchRecipient(task,row) {
+  const pending=voucherState(task,row)==='待启用';
+  showDialog('账号权益券详情',shoppingSummary([
+    ['用户 ID',row.uid],['任务编号',task.id],['权益',benefitLabel(task)],['权益券状态',voucherState(task,row)],
+    ['发放时间',row.issuedAt||task.issued],...voucherTimes(task,row)
+  ]),pending?'撤回权益券':'',pending?()=>updateVoucher(task.id,row.uid,true):null,true,pending);
 }
 function retryBatch(id) {
   const task=batchById(id);
-  if(!task||!isActivityBenefit(task.item)||task.deadline<isoToday()) return;
+  if(!task||!isActivityBenefit(task.item)||isLegacyGrant(task)||isVoucher(task)&&voucherDeadline(task)<=Date.now()) return;
   const failures=task.recipients.filter(row=>row.state==='发放失败').length;
   if(!failures) return;
-  const isCode=task.method==='兑换码';
-  const target=isCode?`${failures} 枚生成失败的兑换码`:`${failures} 个发放失败的账号`;
-  showDialog(isCode?'重试生成':'重试失败账号',`<p>重试 ${target}，沿用批次编号 ${esc(id)}。</p>`,'确认重试',()=>{
+  showDialog('重试失败账号',`<p>重试 ${failures} 个已确认失败的账号，沿用批次编号 ${esc(id)}。</p>`,'确认重试',()=>{
     const latest=readStore(batchKey,batchSeeds);
     const row=latest.find(record=>record.id===id);
-    if(!row||row.deadline<isoToday()) {notify('任务有效期已过。','warning');return;}
+    if(!row||isVoucher(row)&&voucherDeadline(row)<=Date.now()) {notify('启用截止时间已过。','warning');return;}
     const retried=timestamp();
     const tasks=latest.map(record=>record.id===id?{...record,retried,recipients:record.recipients.map(member=>{
       if(member.state!=='发放失败') return member;
@@ -1986,27 +2055,14 @@ function retryBatch(id) {
     batchResultFilter='';render();notify('模拟重试完成');
   });
 }
-
-
-function exportBatchCodes(id) {
-  const latest=readStore(batchKey,batchSeeds);
-  const task=latest.find(record=>record.id===id&&record.method==='兑换码');
-  const rows=task?.recipients.filter(row=>row.state==='发放完成'&&row.code) || [];
-  if(!rows.length) return;
-  const exportedAt=timestamp();
-  if(!persistBatchTasks(latest.map(record=>record.id===id?{...record,exportedAt}:record))) return;
-  csvDownload(id+'-兑换码.csv',['批次编号','用户 ID','兑换码','兑换截止日期（UTC）','兑换状态'],
-    rows.map(row=>[id,row.uid,row.code,task.deadline,batchRedemption(task,row)]));
-  render();notify('已导出 '+rows.length+' 枚兑换码');
-}
 function userGiftRows(user) {
-  const received=benefitTasks.filter(task=>task.uid===user.id&&task.status==='发放完成'&&
+  const received=benefitTasks.filter(task=>task.uid===user.id&&isActivityBenefit(task.item)&&task.status==='发放完成'&&
     (task.redeemedAt||['已使用','已兑换'].includes(task.redemption)))
-    .map(task=>({task,time:task.redeemedAt||task.issued,source:'单人'+task.method,state:task.redemption}));
+    .map(task=>({task,time:task.redeemedAt||task.issued,source:'单人'+benefitMethodLabel(task),state:isVoucher(task)?'已启用':task.redemption||'已入账'}));
   for(const task of batchTasks) {
     const row=task.recipients.find(member=>member.uid===user.id&&member.state==='发放完成');
     if(!row?.redeemedAt) continue;
-    received.push({task,time:row.redeemedAt||row.issuedAt||task.issued,source:'批量'+task.method,state:batchRedemption(task,row)});
+    received.push({task,time:row.redeemedAt||row.issuedAt||task.issued,source:'批量'+benefitMethodLabel(task),state:isVoucher(task)?'已启用':'已入账'});
   }
   const rows=received.sort((a,b)=>b.time.localeCompare(a.time)).map(({task,time,source,state})=>{
     const item=benefitItems[task.item];
@@ -2016,7 +2072,7 @@ function userGiftRows(user) {
   });
   const opened=planOpenings.filter(record=>record.uid===user.id);
   for (const record of opened) rows.push([
-    record.tier+' 套餐','Plan 手动开通 · '+record.operator,utcDisplay(record.openedAt.slice(0,16)),'—',
+    record.tier+' 套餐',record.taskId?'账号权益券 · '+record.taskId:'Plan 手动开通 · '+record.operator,utcDisplay(record.openedAt.slice(0,16)),'—',
     record.days+' 天 · 至 '+utcDisplay(record.endAt.slice(0,16)),Date.parse(record.endAt)>Date.now()?'已生效':'已到期','—'
   ]);
   if (user.giftDays&&!opened.length) rows.push([user.tier+' 套餐','Plan 手动开通','2026-11-18','—',user.giftDays+' 天','已生效','—']);
@@ -2120,6 +2176,62 @@ function planActions(plan) {
   if (plan.status==='待上架') return view+linkAction('取消定时','cancel-plan',plan.id);
   return view+linkAction('复制新建','reissue-plan',plan.id);
 }
+const shelfAudiences=[
+  ['all','全部符合资格用户'],['rule','指定规则分组'],['fixed','固定名单']
+];
+const shelfMode=entry=>entry.audience||'all';
+function shelfGroup(entry) {
+  const group=groupById(entry.audienceId);
+  return group?.type===shelfMode(entry)?group:null;
+}
+function shelfAudienceError(entry) {
+  if(shelfMode(entry)==='all') return '';
+  const group=shelfGroup(entry);
+  if(!group) return '请选择有效的'+(shelfMode(entry)==='rule'?'规则分组。':'固定名单。');
+  if(group.status==='已停用') return '所选名单已停用，请更换。';
+  if(group.failed||!Array.isArray(group.members)) return '名单当前不可用，请重算或更换。';
+  if(shelfMode(entry)==='rule'&&!group.time) return '规则分组尚无可用快照。';
+  return '';
+}
+function shelfAudienceText(entry) {
+  if(shelfMode(entry)==='all') return shelfAudiences[0][1];
+  const group=shelfGroup(entry);
+  return (shelfMode(entry)==='rule'?'规则分组':'固定名单')+' · '+(group?.name||entry.audienceName||'未选择');
+}
+function shelfRegions(entry) {
+  return entry.region==='全量'?planOffering(entry.offering)?.markets||[]:[entry.region];
+}
+function shelfMembers(entry,markets=shelfRegions(entry)) {
+  const members=entry.fixedMembers||shelfGroup(entry)?.members||[];
+  return [...new Set(members)].filter(uid=>markets.includes(memberById(uid)?.region));
+}
+function shelfAudienceRows(entry) {
+  const group=shelfGroup(entry);
+  return [['展示人群',shelfAudienceText(entry)],...(group?[
+    ['分组编号',group.id],
+    ['名单时间',entry.audienceTime&&shelfMode(entry)==='fixed'?entry.audienceTime:group.time],
+    [shelfMode(entry)==='fixed'?'锁定账号数':'快照账号数',shelfMembers(entry).length+' 人（地区范围内）']
+  ]:[])];
+}
+function shelfConflicts(entry) {
+  const offering=planOffering(entry.offering);
+  if(!offering||offering.type==='常规套餐') return [];
+  const start=entry.mode==='定时上架'?atUtc(entry.startAt):Date.now();
+  const end=atUtc(entry.endAt)||Infinity;
+  return plans.filter(plan=>{
+    const other=planOffering(plan.offering);
+    if(plan.id===entry.id||!['已上架','待上架'].includes(plan.status)||!other?.ready||
+       other.target!==offering.target||plan.display!==entry.display||other.type==='常规套餐'||plan.offering===entry.offering) return false;
+    if(!(start<(atUtc(plan.endAt)||Infinity)&&atUtc(plan.startAt)<end)) return false;
+    const markets=shelfRegions(entry).filter(region=>shelfRegions(plan).includes(region));
+    if(!markets.length) return false;
+    if(shelfMode(entry)==='fixed'&&shelfMode(plan)==='fixed') {
+      const first=new Set(shelfMembers(entry,markets));
+      return shelfMembers(plan,markets).some(uid=>first.has(uid));
+    }
+    return true;
+  });
+}
 function renderPlans() {
   updatePlanStatuses();
   const q=scope.plans;
@@ -2130,6 +2242,7 @@ function renderPlans() {
       htmlCell('<strong>'+esc(plan.name)+'</strong><div class="small muted">'+esc(plan.id)+'</div>','wrap'),
       plan.type,htmlCell(esc(planPath(item)),'wrap'),
       htmlCell(esc(plan.display||'—')+'<div class="small muted">'+esc(plan.region||'未选地区')+'</div>','wrap'),
+      htmlCell(esc(shelfAudienceText(plan))+(plan.status==='已上架'&&shelfAudienceError(plan)?'<div class="small muted">定向展示暂停</div>':''),'wrap'),
       htmlCell(plan.startAt||plan.endAt?esc(utcDisplay(plan.startAt))+'<div class="small muted">至 '+esc(plan.endAt?utcDisplay(plan.endAt):'手动下架')+'</div>':'—','wrap'),
       htmlCell(planStatusTag(plan.status)),htmlCell(planActions(plan),'actions')
     ];
@@ -2142,16 +2255,20 @@ function renderPlans() {
       ${select('status','状态',[all('全部'),'草稿','待上架','已上架','已下架'],q.status)}
       </div><div class="button-row filter-actions"><button type="submit" class="button primary">搜索</button>${button('重置','reset-plans')}</div>
       <p class="error" data-filter-error hidden></p></form>
-    <section class="panel" aria-label="套餐配置列表">${table(['配置名称','商品 / 优惠类型','套餐路径','展示页面 / 地区','排期（UTC）','状态',{html:'操作',cls:'actions'}],rows)}
+    <section class="panel" aria-label="套餐配置列表">${table(['配置名称','商品 / 优惠类型','套餐路径','展示页面 / 地区','展示人群','排期（UTC）','状态',{html:'操作',cls:'actions'}],rows)}
       ${pager('plans',data.length)}</section>`;
 }
 function freshPlan() {
-  return {id:'',name:'',type:'档位升级',offering:'',region:'',display:'My Plan',
+  return {id:'',name:'',type:'档位升级',offering:'',region:'',display:'My Plan',audience:'all',audienceId:'',
     mode:'立即上架',startAt:'',endAt:'',log:[],step:0,error:''};
 }
 function startPlan(entry=null,copy=false) {
   planDraft=entry?{...entry,step:0,error:''}:freshPlan();
-  if (copy) Object.assign(planDraft,{id:'',name:entry.name+'（副本）',startAt:'',endAt:'',log:[]});
+  if (copy) {
+    Object.assign(planDraft,{id:'',name:entry.name+'（副本）',startAt:'',endAt:'',log:[]});
+    delete planDraft.fixedMembers;
+    delete planDraft.audienceTime;
+  }
   go('#/plans/edit');
 }
 function planOfferingField(entry) {
@@ -2165,6 +2282,13 @@ function planOfferingField(entry) {
 }
 function planForm(entry) {
   const markets=planRegionChoices(planOffering(entry.offering));
+  const mode=shelfMode(entry);
+  const group=shelfGroup(entry);
+  const groupItems=groups.filter(group=>group.type===mode).map(group=>[
+    group.id,group.id+' · '+group.name+(group.status==='已停用'?'（已停用）':group.failed?'（名单不可用）':'')
+  ]);
+  const help=mode==='all'?'向投放范围内符合购买资格的用户展示。':
+    mode==='rule'?'按最新成功快照筛选，购买时仍需符合 Offer 资格。':'确认上架时锁定名单，购买时仍需符合商品或 Offer 资格。';
   return `<div class="stack">
     ${commercialSection('商品与优惠',`<div class="form-grid two">
       <div class="wide">${input('name','配置名称',entry.name,'maxlength="60" required placeholder="仅后台可见"')}</div>
@@ -2174,7 +2298,10 @@ function planForm(entry) {
     ${commercialSection('展示设置',`<div class="form-grid two">
       ${select('region','展示地区',[all(markets.length?'请选择':'先选择商品或优惠'),...markets],entry.region,markets.length?'required':'disabled')}
       ${select('display','展示页面',planCatalogPages,entry.display)}
-    </div>${entry.region==='全量'?'<p class="form-text">覆盖所选商品或优惠的全部双端可售地区。</p>':''}`)}
+      ${select('audience','展示人群',shelfAudiences,mode)}
+      ${mode!=='all'?select('audienceId',mode==='rule'?'规则分组':'固定名单',[all('请选择'),...groupItems],entry.audienceId||'','required'):''}
+    </div><p class="form-text">${help}</p>
+    ${group?`<p class="form-text">名单时间 ${esc(group.time||'—')} · 所选地区 ${shelfMembers(entry).length} 个账号</p>`:''}`)}
     ${commercialSection('上下架排期',`<div class="form-grid two">
       ${select('mode','上架方式',['立即上架','定时上架'],entry.mode)}
       ${entry.mode==='定时上架'?input('startAt','上架时间（UTC）',entry.startAt,'type="datetime-local" required'):''}
@@ -2183,11 +2310,16 @@ function planForm(entry) {
   </div>`;
 }
 function planReview(entry) {
-  return commercialSection('确认展示设置',shoppingSummary([
+  const conflicts=shelfConflicts(entry);
+  return `<div class="stack">${commercialSection('确认展示设置',shoppingSummary([
     ['配置名称',entry.name],['商品 / 优惠类型',entry.type],['展示地区',entry.region],['展示页面',entry.display],
-    ['上架时间',entry.mode==='定时上架'?utcDisplay(entry.startAt):'确认后立即上架'],
+    ...shelfAudienceRows(entry),['上架时间',entry.mode==='定时上架'?utcDisplay(entry.startAt):'确认后立即上架'],
     ['下架时间',entry.endAt?utcDisplay(entry.endAt):'手动下架']
-  ]));
+  ]))}
+  ${conflicts.length?`<div class="callout warn"><strong>可能与现有上架配置重叠</strong>
+    <p>${esc(conflicts.map(plan=>plan.name).join('、'))}</p>
+    <p>请核对排期、地区及人群。若同时命中，建议优先展示最早发布的合资格优惠，待评审确定。</p></div>`:''}
+  </div>`;
 }
 function planOfferingSummary(entry) {
   const item=planOffering(entry.offering);
@@ -2233,6 +2365,8 @@ function validatePlan(entry,partial=false) {
   if (!item?.ready||item.type!==entry.type) return '请选择已完成双端联调的商品或优惠。';
   if (!planRegionChoices(item).includes(entry.region)) return '请选择双端均可售的地区。';
   if (!planCatalogPages.includes(entry.display)) return '请选择有效的 App 展示页面。';
+  const audienceIssue=shelfAudienceError(entry);
+  if(audienceIssue) return audienceIssue;
   const start=entry.mode==='定时上架'?atUtc(entry.startAt):Date.now();
   if (entry.mode==='定时上架'&&!(start>Date.now())) return '定时上架时间须晚于当前 UTC 时间。';
   if (entry.endAt && !(atUtc(entry.endAt)>start)) return '下架时间须晚于上架时间。';
@@ -2248,6 +2382,7 @@ function previewPlan() {
   collectPlan();
   const error=validatePlan(planDraft);
   if (error) {planError(error);return;}
+  planDraft.audiencePreview=shelfMode(planDraft)==='fixed'?JSON.stringify([shelfGroup(planDraft).time,shelfMembers(planDraft)]):'';
   planDraft.step=1;
   planDraft.error='';
   renderPlanEditor();
@@ -2255,14 +2390,24 @@ function previewPlan() {
 function savePlan(publish) {
   collectPlan();
   const draft=planDraft;
+  if(!draft) return;
   const error=validatePlan(draft,!publish);
   if (error) {planError(error);return;}
+  if(publish&&shelfMode(draft)==='fixed'&&draft.audiencePreview!==JSON.stringify([shelfGroup(draft).time,shelfMembers(draft)])) {
+    draft.step=0;
+    draft.error='固定名单已变化，请重新预览并确认。';
+    renderPlanEditor();
+    return;
+  }
   if (draft.id && planById(draft.id)?.status!=='草稿') {notify('该配置状态已变化，请回到列表');return;}
   const id=draft.id||'P-'+(Math.max(1000,...plans.map(plan=>Number(plan.id.slice(2))))+1);
   const status=!publish?'草稿':draft.mode==='定时上架'?'待上架':'已上架';
   const time=timestamp();
-  const {step,error:previousError,...fields}=draft;
+  const {step,error:previousError,audiencePreview,...fields}=draft;
+  const group=shelfGroup(draft);
   const entry={...fields,id,name:draft.name.trim(),status,
+    audienceName:group?.name||'',audienceTime:group?.time||'',
+    ...(publish&&shelfMode(draft)==='fixed'?{fixedMembers:shelfMembers(draft)}:{}),
     startAt:publish&&draft.mode==='立即上架'?new Date().toISOString().slice(0,16):draft.startAt,
     log:[...draft.log,[time,publish?draft.mode:'保存草稿']]};
   plans=draft.id?plans.map(plan=>plan.id===id?entry:plan):[entry,...plans];
@@ -2275,9 +2420,10 @@ function savePlan(publish) {
 function viewPlan(plan) {
   showDialog('上架配置详情',`<h4>展示设置</h4>${infos([
     ['配置名称',plan.name],['商品 / 优惠类型',plan.type],['状态',plan.status],['展示地区',plan.region],
-    ['展示页面',plan.display],['上架时间',utcDisplay(plan.startAt)],
+    ['展示页面',plan.display],...shelfAudienceRows(plan),['上架时间',utcDisplay(plan.startAt)],
     ['下架时间',plan.endAt?utcDisplay(plan.endAt):'手动下架']
-  ])}<h4>商品与购买资格</h4>${planOfferingSummary(plan)}
+  ])}${shelfAudienceError(plan)&&plan.status==='已上架'?'<p class="callout warn">所选名单当前不可用，定向展示暂停。</p>':''}
+    <h4>商品与购买资格</h4>${planOfferingSummary(plan)}
     <h4>操作记录</h4>${table(['时间','操作'],plan.log)}`,'',null,true);
 }
 function confirmPlan(plan,action) {
@@ -3005,8 +3151,11 @@ function groupReferenceList(group) {
     ['待发送','执行中','待生效','生效中'].includes(outreachDisplayState(record)));
   const pendingTasks=batchTasks.filter(task=>!task.issued&&(task.sourceGroupId===group.id||
     (!task.sourceGroupId&&task.sourceLabel?.startsWith(group.id+' · '))));
+  const activePlacements=plans.filter(plan=>plan.audienceId===group.id&&
+    shelfMode(plan)!=='all'&&['待上架','已上架'].includes(plan.status));
   return [
     ...group.refs,
+    ...activePlacements.map(plan=>'商品与优惠上架 · '+plan.name),
     ...active.map(record=>outreachChannels[record.form.channel]+' · '+record.form.name),
     ...pendingTasks.map(task=>'批量权益 · '+task.name+'（名单已锁定）')
   ];
@@ -3139,7 +3288,16 @@ function handleAction(action, id) {
     case 'batch-method':
       collectBatch();batchDraft.method=id;batchDraft.error='';renderBatchEditor();break;
     case 'retry-batch':retryBatch(navPath()[1]);break;
-    case 'export-batch-codes':exportBatchCodes(navPath()[1]);break;
+    case 'view-batch-recipient':
+    case 'preview-batch-voucher':{
+      const batch=batchById(navPath()[1]);
+      const row=batch?.recipients.find(entry=>entry.uid===id);
+      if(row) {
+        if(action==='view-batch-recipient') viewBatchRecipient(batch,row);
+        else previewVoucher(batch,row);
+      }
+      break;
+    }
     case 'new-benefit':{
       const user=memberById(navPath()[1]);if(!user)break;
       benefit=freshBenefit(user);go('#/benefits/'+user.id);break;
@@ -3165,9 +3323,7 @@ function handleAction(action, id) {
       },false,true);
       break;
     case 'retry-benefit-task':if(task)retryBenefitTask(task);break;
-    case 'export-benefit-code':
-      if(task?.code){csvDownload(task.id+'-兑换码.csv',['任务编号','用户 ID','兑换码','截止日期'],[[task.id,task.uid,task.code,task.deadline]]);notify('演示兑换码已导出');}
-      break;
+    case 'preview-voucher':if(task)previewVoucher(task);break;
     case 'reset-plans':reset('plans');break;
     case 'reset-strategies':reset('strategies');break;
     case 'reset-banners':reset('banners');break;
@@ -3375,9 +3531,10 @@ document.addEventListener('change',async event=>{
     main.querySelector('#benefit-form select[name="'+e.name+'"]').focus();
     return;
   }
-  if (e.closest('#plan-form') && ['type','offering','region','mode'].includes(e.name)) {
+  if (e.closest('#plan-form') && ['type','offering','region','mode','audience','audienceId'].includes(e.name)) {
     collectPlan();
     if (e.name==='type') planDraft.offering='';
+    if (e.name==='audience') planDraft.audienceId='';
     if (!planRegionChoices(planOffering(planDraft.offering)).includes(planDraft.region)) planDraft.region='';
     if (planDraft.mode==='立即上架') planDraft.startAt='';
     planDraft.error='';
