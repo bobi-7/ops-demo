@@ -346,13 +346,22 @@ const users = sample.map(([region, tier, status, renew, expiry, ask, identify, d
   period: status==='赠送' ? '固定时长' : tier === 'Free' ? '' : i % 3 === 1 ? '年付' : '月付',
   giftDays: status==='赠送' ? 30 : null,
   purchased: tier==='Free'||status==='赠送' ? '' : dayOf(-2 - i * 2),
-  devices: devices.map(([series, day], j) => ({
-    series, model: series, sn: series + '-DEMO-' + (1001 + i) + '-' + (j + 1),
-    activated: '2026-11-' + String(day).padStart(2, '0'), bound: true,
-    opens: (i + j + 2) * 2, files: (i + j + 1) * 7,
-    liveMinutes:[0,0.4,1,2.5,3,4.7,5,12][(i+j)%8],
-    sharedIds:Array.from({length:[0,0,1,3,4,5,7,10][(i+j)%8]},(_,index)=>'share-'+index)
-  })).concat(i === 0 ? [{series:'K3',model:'K3',sn:'K3-DEMO-1001-OLD',activated:'2026-09-07',bound:false}] : []),
+  devices: devices.map(([series, day], j) => {
+    const activated='2026-11-'+String(day).padStart(2,'0');
+    const rebound=i===0&&j===0;
+    const boundAt=rebound?'2026-11-19 09:20':[activated,dayOf(-3-i*3)].sort().at(-1);
+    const bindings=rebound?[
+      {boundAt:'2026-11-17 09:00',unboundAt:'2026-11-18 12:35',unbindMethod:'App 解绑'},
+      {boundAt}
+    ]:[{boundAt}];
+    return {
+      series, model:series, sn:series+'-DEMO-'+(1001+i)+'-'+(j+1), activated, bound:true, bindings,
+      opens:(i+j+2)*2, files:(i+j+1)*7,
+      liveMinutes:[0,0.4,1,2.5,3,4.7,5,12][(i+j)%8],
+      sharedIds:Array.from({length:[0,0,1,3,4,5,7,10][(i+j)%8]},(_,index)=>'share-'+index)
+    };
+  }).concat(i===0?[{series:'K3',model:'K3',sn:'K3-DEMO-1001-OLD',activated:'2026-09-07',bound:false,
+    bindings:[{boundAt:'2026-11-17 08:30',unboundAt:'2026-11-18 15:00',unbindMethod:'后台解绑'}]}]:[]),
   groupStats:{
     lastOpen:i===9?'never': i===10?31 : (i*7)%26,
     appOpens:i!==9&&i!==10&&(i*7)%26<7?(i%13)+1:0,
@@ -618,7 +627,7 @@ function pager(name,total) {
   const page = paging[name], size = sizes[name], count = Math.max(1,Math.ceil(total/size));
   const control = (label,i,disabled=false) => `<button class="button ${i===page && label===String(i) ? 'selected' : ''}" type="button" data-action="page" data-id="${name}:${i}" ${disabled?'disabled':''}>${label}</button>`;
   return `<div class="pager"><span>共 ${total} 条</span><label><select class="control page-size" data-page-size="${name}" aria-label="每页条数">
-    ${(name==='strategies'?[10,20,50,100]:[10,20,50]).map(n=>option(n,n+' 条/页',size)).join('')}</select></label>${control('‹',page-1,page===1)}
+    ${(['users','strategies'].includes(name)?[10,20,50,100]:[10,20,50]).map(n=>option(n,n+' 条/页',size)).join('')}</select></label>${control('‹',page-1,page===1)}
     ${Array.from({length:count},(_,i)=>control(String(i+1),i+1)).join('')}${control('›',page+1,page>=count)}</div>`;
 }
 
@@ -703,9 +712,12 @@ function renderDetail(user) {
     `<button type="button" role="tab" data-action="detail-tab" data-id="${id}" aria-selected="${id===detailTab}">${label}</button>`).join('')}</div>`;
   let body;
   if (detailTab === 'devices') {
-    body = block('绑定设备',table(['产品系列','型号','设备 SN','激活时间','绑定状态'],user.devices.map(device => [
-      device.series,device.model,device.sn,device.activated,htmlCell(tag(device.bound?'已绑定':'已解绑',device.bound?'green':''))
-    ])));
+    const history=user.devices.flatMap(device=>[...device.bindings].reverse().map(binding=>[
+      device.series,device.model,device.sn,device.activated,binding.boundAt,
+      htmlCell(tag(binding.unboundAt?'已解绑':'已绑定',binding.unboundAt?'':'green')),
+      binding.unboundAt,binding.unbindMethod
+    ]));
+    body=block('设备绑定历史',table(['产品系列','型号','设备 SN','激活时间','本次绑定时间','绑定状态','解绑时间','解绑方式'],history));
   } else if (detailTab === 'groups') {
     body = block('用户分组',table(['分组编号','分组名称','分组标签','名单时间'],userGroups.map(group => [
       group.id,group.name,htmlCell(group.tags.map(t=>tag(t)).join('') || '—'),displayGroupTime(group.time)
@@ -1081,7 +1093,7 @@ function wizardDraft(source=null,editing=false) {
     match:'all',legacyMatch:source?.match==='any',rules:editableRules(source?.rules),category:'全部',
     name:source ? editing ? source.name : source.name+' 副本' : '',desc:source?.desc || '',
     tags:new Set(source?.tags || []),importIds:'',fileName:'',missing:[],step:1,
-    selected:new Set(source?.members || []),preview:[],query:'',previewPage:1,sort:'desc',error:''
+    selected:new Set(source?.members || []),preview:[],query:'',previewPage:1,previewSize:50,sort:'desc',error:''
   };
 }
 function newWizard(source=null,editing=false) {
@@ -1163,9 +1175,9 @@ function wizardPreview() {
   const w=wizard;
   const matching=w.preview.filter(user=>includes(user.id,w.query)||includes(user.email,w.query))
     .sort((a,b)=>(w.sort==='desc'?b.login.localeCompare(a.login):a.login.localeCompare(b.login))||a.id.localeCompare(b.id));
-  const numPages=Math.max(1,Math.ceil(matching.length/8));
+  const numPages=Math.max(1,Math.ceil(matching.length/w.previewSize));
   w.previewPage=Math.min(numPages,w.previewPage);
-  const page=matching.slice((w.previewPage-1)*8,w.previewPage*8);
+  const page=matching.slice((w.previewPage-1)*w.previewSize,w.previewPage*w.previewSize);
   const selectable=w.type==='fixed';
   const columns=[...(selectable ? ['勾选'] : []),...previewColumns.slice(0,-1),{
     html:`<button type="button" class="link-button" data-action="sort-preview">最近登录时间 ${w.sort==='desc'?'↓':'↑'}</button>`
@@ -1180,6 +1192,9 @@ function wizardPreview() {
     </div>
     ${table(columns,memberRows(page,w.series,selectable))}
     <div class="pager"><span>第 ${w.previewPage} / ${numPages} 页</span>
+      <label><select class="control page-size" data-preview-page-size aria-label="每页条数">
+        ${[50,100,200].map(size=>option(size,size+' 条/页',w.previewSize)).join('')}
+      </select></label>
       <button class="button" type="button" data-action="preview-prev" ${w.previewPage<=1?'disabled':''}>‹</button>
       <button class="button" type="button" data-action="preview-next" ${w.previewPage>=numPages?'disabled':''}>›</button></div>
   </section>`;
@@ -3491,6 +3506,9 @@ document.addEventListener('change',async event=>{
   const e=event.target;
   if (e.matches('[data-page-size]')) {
     sizes[e.dataset.pageSize]=Number(e.value);paging[e.dataset.pageSize]=1;render();return;
+  }
+  if (e.matches('[data-preview-page-size]')) {
+    wizard.previewSize=Number(e.value);wizard.previewPage=1;renderWizard();return;
   }
   if (e.matches('[data-check]')) {
     const ids=e.dataset.check==='all'?[...main.querySelectorAll('[data-check=user]')].map(input=>input.value):[e.value];
