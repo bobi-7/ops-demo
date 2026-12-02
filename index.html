@@ -595,10 +595,11 @@ function valueFor(user, key, series) {
 }
 function filterUsers(q) {
   if (q.app !== 'Parallens') return [];
+  const deviceQuery=q.device?.trim();
   return users.filter(user => {
     const plan=currentPlanOf(user);
     return includes(user.id,q.id) && includes(user.email,q.email) &&
-      (!q.device || bound(user,q.series).some(device => includes(device.sn,q.device))) &&
+      (!deviceQuery || bound(user,q.series).some(device => includes(device.sn,deviceQuery))) &&
       (!q.series || bound(user,q.series).length > 0) && (!q.region || user.region === q.region) &&
       (!q.planTier || plan.tier === q.planTier) && (!q.planStatus || plan.status === q.planStatus) &&
       (!q.planPeriod || plan.period === q.planPeriod) && (!q.renewal || renewalOf(user) === q.renewal) &&
@@ -662,9 +663,9 @@ function renderUsers() {
         ${select('planPeriod','套餐周期',[all('全部'),'月付','年付','固定时长'],q.planPeriod)}
         ${select('renewal','续费状态',[all('全部'),...renewalLabels,['—','无适用设置']],q.renewal)}
         ${select('bound','绑定设备数',[all('全部'),...Array.from({length:11},(_,i)=>[i,i+' 台'])],q.bound)}
-        ${range('expires','套餐到期时间（UTC）',q)}
-        ${range('registered','注册时间（UTC）',q)}
-        ${range('login','最近登录时间（UTC）',q)}
+        ${range('expires','套餐到期时间',q)}
+        ${range('registered','注册时间',q)}
+        ${range('login','最近登录时间',q)}
       </div>
       <div class="filter-actions button-row"><button class="button primary" type="submit">搜索</button>
         ${button('重置','reset-users')}
@@ -707,7 +708,7 @@ function renderDetail(user) {
     ])));
   } else if (detailTab === 'groups') {
     body = block('用户分组',table(['分组编号','分组名称','分组标签','名单时间'],userGroups.map(group => [
-      group.id,group.name,htmlCell(group.tags.map(t=>tag(t)).join('') || '—'),group.time
+      group.id,group.name,htmlCell(group.tags.map(t=>tag(t)).join('') || '—'),displayGroupTime(group.time)
     ])));
   } else {
     const quotas = [['AI 问答（AI 管家）',user.ask],['AI 识别',user.identify]];
@@ -876,6 +877,8 @@ function conditionText(group) {
   return [group.series || '全部系列',conditions.join(group.match==='any'?' 或 ':' 且 ')].filter(Boolean).join(' · ');
 }
 function groupById(id) { return groups.find(group=>group.id===id); }
+// Keep the recorded instant independent of the date labels shown in the prototype.
+const displayGroupTime=value=>value?.replace(/ UTC$/,'')||'—';
 function readStore(key, initial) {
   try {
     const stored=JSON.parse(localStorage.getItem(key));
@@ -1028,7 +1031,7 @@ function renderGroups() {
     groupLabels(group.type),htmlCell(compactTags(group.tags)),
     htmlCell(esc(conditionText(group)),'wrap'),
     htmlCell(esc(groupReferenceList(group).join('、'))||'—','wrap'),
-    htmlCell(esc(group.desc||'—'),'wrap'),group.created,group.time,
+    htmlCell(esc(group.desc||'—'),'wrap'),group.created,displayGroupTime(group.time),
     htmlCell(groupActions(group),'actions')
   ]);
   main.innerHTML=crumb('用户管理','用户分组')+pageHead('用户分组',button('管理标签','manage-tags')+button('＋ 新建分组','new-group','primary'))+`
@@ -1065,7 +1068,7 @@ function renderGroupDetail(group) {
   main.innerHTML=crumb('用户管理','分组详情',groupTitle)+pageHead('分组详情',button('返回分组列表','go-groups'))+`
     <div class="stack">
       ${block(group.name,infos([['分组编号',group.id],['类型',groupLabels(group.type)],['状态',currentGroupStatus(group)],
-        ['人数',result.length],['名单时间',group.time],['引用模块',groupReferenceList(group).join('、')],['分组标签',group.tags.join('、')],['定义描述',group.desc]]))}
+        ['人数',result.length],['名单时间',displayGroupTime(group.time)],['引用模块',groupReferenceList(group).join('、')],['分组标签',group.tags.join('、')],['定义描述',group.desc]]))}
       ${group.failed?'<div class="callout warn">本次计算失败，以下为最近一次成功名单。</div>':''}
       ${block('分组条件',`<p class="small" style="margin:0">${esc(conditionText(group))}</p>`)}
       ${block('用户名单',table(previewColumns,memberRows(result,group.series)))}
@@ -2061,12 +2064,8 @@ function userGiftRows(user) {
 }
 
 const planCatalogPages=['My Plan','Subscription'];
-const planTypes=['常规套餐','档位升级','周期变更','到期回流'];
+const planTypes=['档位升级','周期变更','到期回流'];
 const planCatalog=[
-  ...planSkus.filter(sku=>sku.line==='观鸟线').map(sku=>({
-    id:sku.id,type:'常规套餐',target:sku.id,label:sku.tier+' '+sku.cycle,
-    eligibility:'按 App 现有常规套餐购买规则',markets:regions,ready:true
-  })),
   {id:'upgrade-month',type:'档位升级',source:'BIRD-PLUS-M',target:'BIRD-PRO-M',
     eligibility:'Plus 月付已付费，且当前订阅仍有效',markets:regions,ready:true},
   {id:'upgrade-year',type:'档位升级',source:'BIRD-PLUS-M',target:'BIRD-PRO-Y',
@@ -2082,9 +2081,6 @@ const planCatalog=[
 ];
 const planKey='parallens-shelf-placements-v1';
 const planSeeds=[
-  {id:'P-1001',name:'观鸟常规套餐 · Plus 月付',type:'常规套餐',offering:'BIRD-PLUS-M',region:'北美',
-    display:'My Plan',mode:'立即上架',startAt:isoToday(-7)+'T08:00',endAt:'',
-    status:'已上架',log:[[isoToday(-7)+' 08:00 UTC','立即上架']]},
   {id:'P-1002',name:'观鸟升级 · Pro 月付',type:'档位升级',offering:'upgrade-month',region:'北美',
     display:'Subscription',mode:'定时上架',startAt:isoToday(7)+'T08:00',endAt:isoToday(21)+'T08:00',
     status:'待上架',log:[[isoToday(-2)+' 09:20 UTC','定时上架']]},
@@ -2100,7 +2096,7 @@ if (!plans) {
   writeStore(planKey,plans);
 }
 let planDraft=null;
-const planById=id=>plans.find(plan=>plan.id===id);
+const planById=id=>plans.find(plan=>plan.id===id&&planTypes.includes(plan.type));
 const planSku=id=>planSkus.find(sku=>sku.id===id);
 const planOffering=id=>planCatalog.find(item=>item.id===id);
 function atUtc(dateTime) {return dateTime ? Date.parse(dateTime+'Z') : NaN;}
@@ -2112,14 +2108,7 @@ function planSkuLabel(id) {
 function planPath(item) {
   if (!item) return '—';
   if (item.type==='到期回流') return planSkuLabel(item.source)+'到期 → 重新订阅 '+planSkuLabel(item.target);
-  return item.source?planSkuLabel(item.source)+' → '+planSkuLabel(item.target):planSkuLabel(item.target);
-}
-function planPrice(item,region) {
-  if (!item) return '—';
-  if (item.type!=='常规套餐') return '待定';
-  const prices=planSku(item.target).prices;
-  if (region==='全量') return item.markets.map(market=>prices[market]).filter(Boolean).join(' / ')||'—';
-  return prices[region]||'—';
+  return planSkuLabel(item.source)+' → '+planSkuLabel(item.target);
 }
 function planRegionChoices(item) {
   return item?.markets.length?['全量',...item.markets]:[];
@@ -2128,6 +2117,7 @@ function updatePlanStatuses() {
   const now=Date.now();
   let changed=false;
   for (const entry of plans) {
+    if(!planTypes.includes(entry.type)) continue;
     if (entry.status==='待上架' && atUtc(entry.startAt)<=now) {
       entry.status='已上架';
       entry.log.push([utcDisplay(entry.startAt),'定时上架']);
@@ -2142,7 +2132,8 @@ function updatePlanStatuses() {
   if (changed) writeStore(planKey,plans);
 }
 function filterPlans(query) {
-  return plans.filter(plan=> (includes(plan.name,query.name)||includes(plan.id,query.name)) &&
+  return plans.filter(plan=> planTypes.includes(plan.type) &&
+    (includes(plan.name,query.name)||includes(plan.id,query.name)) &&
     (!query.type||plan.type===query.type) &&
     (!query.region||plan.region===query.region||plan.region==='全量'&&planOffering(plan.offering)?.markets.includes(query.region)) &&
     (!query.status||plan.status===query.status));
@@ -2190,19 +2181,19 @@ function shelfAudienceRows(entry) {
   const group=shelfGroup(entry);
   return [['展示人群',shelfAudienceText(entry)],...(group?[
     ['分组编号',group.id],
-    ['名单时间',entry.audienceTime&&shelfMode(entry)==='fixed'?entry.audienceTime:group.time],
+    ['名单时间',displayGroupTime(entry.audienceTime&&shelfMode(entry)==='fixed'?entry.audienceTime:group.time)],
     [shelfMode(entry)==='fixed'?'锁定账号数':'快照账号数',shelfMembers(entry).length+' 人（地区范围内）']
   ]:[])];
 }
 function shelfConflicts(entry) {
   const offering=planOffering(entry.offering);
-  if(!offering||offering.type==='常规套餐') return [];
+  if(!offering) return [];
   const start=entry.mode==='定时上架'?atUtc(entry.startAt):Date.now();
   const end=atUtc(entry.endAt)||Infinity;
   return plans.filter(plan=>{
     const other=planOffering(plan.offering);
     if(plan.id===entry.id||!['已上架','待上架'].includes(plan.status)||!other?.ready||
-       other.target!==offering.target||plan.display!==entry.display||other.type==='常规套餐'||plan.offering===entry.offering) return false;
+       other.target!==offering.target||plan.display!==entry.display||plan.offering===entry.offering) return false;
     if(!(start<(atUtc(plan.endAt)||Infinity)&&atUtc(plan.startAt)<end)) return false;
     const markets=shelfRegions(entry).filter(region=>shelfRegions(plan).includes(region));
     if(!markets.length) return false;
@@ -2231,12 +2222,12 @@ function renderPlans() {
   main.innerHTML=crumb('运营管理','套餐配置')+pageHead('套餐配置',button('＋ 新建上架配置','new-plan','primary'))+`
     <form class="panel filters" data-search="plans"><div class="filter-top">
       ${input('name','配置名称 / 编号',q.name,'placeholder="请输入"')}
-      ${select('type','商品 / 优惠类型',[all('全部'),...planTypes],q.type)}
+      ${select('type','优惠类型',[all('全部'),...planTypes],q.type)}
       ${select('region','展示地区',[all('全部'), '全量',...regions],q.region)}
       ${select('status','状态',[all('全部'),'草稿','待上架','已上架','已下架'],q.status)}
       </div><div class="button-row filter-actions"><button type="submit" class="button primary">搜索</button>${button('重置','reset-plans')}</div>
       <p class="error" data-filter-error hidden></p></form>
-    <section class="panel" aria-label="套餐配置列表">${table(['配置名称','商品 / 优惠类型','套餐路径','展示页面 / 地区','展示人群','排期（UTC）','状态',{html:'操作',cls:'actions'}],rows)}
+    <section class="panel" aria-label="套餐配置列表">${table(['配置名称','优惠类型','套餐路径','展示页面 / 地区','展示人群','排期（UTC）','状态',{html:'操作',cls:'actions'}],rows)}
       ${pager('plans',data.length)}</section>`;
 }
 function freshPlan() {
@@ -2254,11 +2245,11 @@ function startPlan(entry=null,copy=false) {
 }
 function planOfferingField(entry) {
   const options=planCatalog.filter(item=>item.type===entry.type).map(item=>{
-    const label=item.label||planPath(item);
+    const label=planPath(item);
     if (!item.ready) return '<option disabled>'+esc(label+'（待双端联调）')+'</option>';
     return option(item.id,label,entry.offering);
   });
-  return '<label class="field"><span class="label">已联调商品 / 优惠</span><select class="control" name="offering" required>'+
+  return '<label class="field"><span class="label">已联调优惠</span><select class="control" name="offering" required>'+
     option('','请选择',entry.offering)+options.join('')+'</select></label>';
 }
 function planForm(entry) {
@@ -2269,20 +2260,20 @@ function planForm(entry) {
     group.id,group.id+' · '+group.name+(group.status==='已停用'?'（已停用）':group.failed?'（名单不可用）':'')
   ]);
   const help=mode==='all'?'向投放范围内符合购买资格的用户展示。':
-    mode==='rule'?'按最新成功快照筛选，购买时仍需符合 Offer 资格。':'确认上架时锁定名单，购买时仍需符合商品或 Offer 资格。';
+    mode==='rule'?'按最新成功快照筛选，购买时仍需符合 Offer 资格。':'确认上架时锁定名单，购买时仍需符合 Offer 资格。';
   return `<div class="stack">
-    ${commercialSection('商品与优惠',`<div class="form-grid two">
+    ${commercialSection('订阅优惠',`<div class="form-grid two">
       <div class="wide">${input('name','配置名称',entry.name,'maxlength="60" required placeholder="仅后台可见"')}</div>
-      ${select('type','商品 / 优惠类型',planTypes,entry.type)}
+      ${select('type','优惠类型',planTypes,entry.type)}
       ${planOfferingField(entry)}
     </div>`)}
     ${commercialSection('展示设置',`<div class="form-grid two">
-      ${select('region','展示地区',[all(markets.length?'请选择':'先选择商品或优惠'),...markets],entry.region,markets.length?'required':'disabled')}
+      ${select('region','展示地区',[all(markets.length?'请选择':'先选择优惠'),...markets],entry.region,markets.length?'required':'disabled')}
       ${select('display','展示页面',planCatalogPages,entry.display)}
       ${select('audience','展示人群',shelfAudiences,mode)}
       ${mode!=='all'?select('audienceId',mode==='rule'?'规则分组':'固定名单',[all('请选择'),...groupItems],entry.audienceId||'','required'):''}
     </div><p class="form-text">${help}</p>
-    ${group?`<p class="form-text">名单时间 ${esc(group.time||'—')} · 所选地区 ${shelfMembers(entry).length} 个账号</p>`:''}`)}
+    ${group?`<p class="form-text">名单时间 ${esc(displayGroupTime(group.time))} · 所选地区 ${shelfMembers(entry).length} 个账号</p>`:''}`)}
     ${commercialSection('上下架排期',`<div class="form-grid two">
       ${select('mode','上架方式',['立即上架','定时上架'],entry.mode)}
       ${entry.mode==='定时上架'?input('startAt','上架时间（UTC）',entry.startAt,'type="datetime-local" required'):''}
@@ -2293,7 +2284,7 @@ function planForm(entry) {
 function planReview(entry) {
   const conflicts=shelfConflicts(entry);
   return `<div class="stack">${commercialSection('确认展示设置',shoppingSummary([
-    ['配置名称',entry.name],['商品 / 优惠类型',entry.type],['展示地区',entry.region],['展示页面',entry.display],
+    ['配置名称',entry.name],['优惠类型',entry.type],['展示地区',entry.region],['展示页面',entry.display],
     ...shelfAudienceRows(entry),['上架时间',entry.mode==='定时上架'?utcDisplay(entry.startAt):'确认后立即上架'],
     ['下架时间',entry.endAt?utcDisplay(entry.endAt):'手动下架']
   ]))}
@@ -2304,12 +2295,11 @@ function planReview(entry) {
 }
 function planOfferingSummary(entry) {
   const item=planOffering(entry.offering);
-  if (!item) return '<p class="form-text">选择商品或优惠后，查看购买资格及双端状态。</p>';
+  if (!item) return '<p class="form-text">选择优惠后，查看购买资格及双端状态。</p>';
   const status=item.ready?'已联调':'待联调';
-  const priceLabel=item.type==='常规套餐'?'示例价格':'优惠价';
   return `<div class="plan-eligibility"><span class="muted small">购买资格</span><strong>${esc(item.eligibility)}</strong></div>
     ${shoppingSummary([
-      ['套餐路径',planPath(item)],['目标套餐',planSkuLabel(item.target)],[priceLabel,planPrice(item,entry.region)],
+      ['套餐路径',planPath(item)],['目标套餐',planSkuLabel(item.target)],['优惠价','待定'],
       ['双端可售地区',item.markets.join('、')]
     ])}
     <div class="plan-platforms" aria-label="双端状态"><div><span>iOS</span>${tag(status,item.ready?'green':'orange')}</div>
@@ -2325,7 +2315,7 @@ function renderPlanEditor() {
     <form id="plan-form">
     <div class="commercial-layout">
       ${entry.step?planReview(entry):planForm(entry)}
-      <aside class="panel commercial-section commercial-side"><h3>商品与购买资格</h3>${planOfferingSummary(entry)}</aside>
+      <aside class="panel commercial-section commercial-side"><h3>优惠与购买资格</h3>${planOfferingSummary(entry)}</aside>
     </div>
     <div class="panel wizard-footer commercial-actions">
       <div><p class="error" id="plan-error" role="alert" ${entry.error?'':'hidden'}>${esc(entry.error)}</p>
@@ -2343,7 +2333,7 @@ function validatePlan(entry,partial=false) {
   if (!entry.name.trim()) return '请输入配置名称。';
   if (partial) return '';
   const item=planOffering(entry.offering);
-  if (!item?.ready||item.type!==entry.type) return '请选择已完成双端联调的商品或优惠。';
+  if (!item?.ready||item.type!==entry.type) return '请选择已完成双端联调的优惠。';
   if (!planRegionChoices(item).includes(entry.region)) return '请选择双端均可售的地区。';
   if (!planCatalogPages.includes(entry.display)) return '请选择有效的 App 展示页面。';
   const audienceIssue=shelfAudienceError(entry);
@@ -2400,11 +2390,11 @@ function savePlan(publish) {
 }
 function viewPlan(plan) {
   showDialog('上架配置详情',`<h4>展示设置</h4>${infos([
-    ['配置名称',plan.name],['商品 / 优惠类型',plan.type],['状态',plan.status],['展示地区',plan.region],
+    ['配置名称',plan.name],['优惠类型',plan.type],['状态',plan.status],['展示地区',plan.region],
     ['展示页面',plan.display],...shelfAudienceRows(plan),['上架时间',utcDisplay(plan.startAt)],
     ['下架时间',plan.endAt?utcDisplay(plan.endAt):'手动下架']
   ])}${shelfAudienceError(plan)&&plan.status==='已上架'?'<p class="callout warn">所选名单当前不可用，定向展示暂停。</p>':''}
-    <h4>商品与购买资格</h4>${planOfferingSummary(plan)}
+    <h4>优惠与购买资格</h4>${planOfferingSummary(plan)}
     <h4>操作记录</h4>${table(['时间','操作'],plan.log)}`,'',null,true);
 }
 function confirmPlan(plan,action) {
@@ -2427,20 +2417,57 @@ function confirmPlan(plan,action) {
   },false,true);
 }
 
+const pushDemoZones={'北美':['America/New_York','America/Los_Angeles'],
+  '欧洲':['Europe/London','Europe/Berlin']};
 const OutreachSchedule=(()=>{
-  function nextPushRun(form, now = new Date()) {
-    if (form.pushSchedule === 'once') {
-      return Date.parse(`${form.pushAt}Z`) > now.getTime() ? form.pushAt : '';
+  const dateFormats=new Map();
+  function localMinute(instant,zone) {
+    if(!dateFormats.has(zone)) dateFormats.set(zone,new Intl.DateTimeFormat('sv-SE',{
+      timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'
+    }));
+    return dateFormats.get(zone).format(instant).replace(' ','T');
+  }
+  function toInstant(wallTime,zone) {
+    const wall=atUtc(wallTime);
+    if(!Number.isFinite(wall)||zone==='UTC') return wall;
+    const offsets=new Set([wall-DAY,wall,wall+DAY].map(instant=>atUtc(localMinute(instant,zone))-instant));
+    const matches=[...offsets].map(offset=>wall-offset).filter(instant=>localMinute(instant,zone)===wallTime);
+    return matches.length?Math.min(...matches):NaN;
+  }
+  function shiftDate(day,delta) {
+    return new Date(Date.parse(day)+delta*DAY).toISOString().slice(0,10);
+  }
+  function pushWindow(form,now=-Infinity) {
+    const zones=form.pushClock==='local'?(pushDemoZones[form.region]||Object.values(pushDemoZones).flat()):['UTC'];
+    const runs=[];
+    for(const zone of zones) {
+      if(form.pushSchedule==='once') {
+        const instant=toInstant(form.pushAt,zone);
+        if(instant>now) runs.push([instant,instant]);
+        continue;
+      }
+      if(!form.start||!form.end||!form.pushTime||form.start>form.end) continue;
+      const today=Number.isFinite(now)?localMinute(now,zone).slice(0,10):form.start;
+      let day=form.start>today?form.start:today;
+      let lastDay=form.end;
+      let first=NaN,last=NaN;
+      while(day<=form.end) {
+        first=toInstant(day+'T'+form.pushTime,zone);
+        if(first>now) break;
+        day=shiftDate(day,1);
+      }
+      while(lastDay>=day) {
+        last=toInstant(lastDay+'T'+form.pushTime,zone);
+        if(last>now) break;
+        lastDay=shiftDate(lastDay,-1);
+      }
+      if(last>=first&&first>now) runs.push([first,last]);
     }
-    if (!form.start || !form.end || !form.pushTime) return '';
-    const today = now.toISOString().slice(0, 10);
-    let day = form.start > today ? form.start : today;
-    if (day === today && Date.parse(`${day}T${form.pushTime}Z`) <= now.getTime()) {
-      const tomorrow = new Date(now);
-      tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
-      day = tomorrow.toISOString().slice(0, 10);
-    }
-    return day <= form.end ? `${day}T${form.pushTime}` : '';
+    if(!runs.length) return {first:'',last:''};
+    return {
+      first:new Date(Math.min(...runs.map(run=>run[0]))).toISOString().slice(0,16),
+      last:new Date(Math.max(...runs.map(run=>run[1]))).toISOString().slice(0,16)
+    };
   }
 
   function hasCycleDate(form) {
@@ -2468,7 +2495,7 @@ const OutreachSchedule=(()=>{
     return false;
   }
 
-  return {nextPushRun,hasCycleDate};
+  return {pushWindow,hasCycleDate};
 })();
 const outreachChannels={push:'Push',popup:'运营弹窗'};
 const outreachProducts={'观鸟线':['K3','Q5'],'狩猎线':['TL300']};
@@ -2509,7 +2536,7 @@ function freshOutreach(overrides={}) {
     popupImage:null,imageJump:'none',imagePage:'',imageUrl:'',buttonStyle:'single',displayPage:'Home',
     primaryText:'',primaryJump:'none',primaryPage:'',primaryUrl:'',
     secondaryText:'',secondaryJump:'none',secondaryPage:'',secondaryUrl:'',
-    audience:'',tagIds:[],groupId:'',pushSchedule:'once',pushAt:'',pushTime:'',start:'',end:'',
+    audience:'',tagIds:[],groupId:'',pushClock:'local',pushSchedule:'once',pushAt:'',pushTime:'',start:'',end:'',
     trigger:'scheduled',cycle:'daily',days:[],dayOfMonth:'1',...overrides};
 }
 function outreachSeed(id,state,created,values,metrics={}) {
@@ -2550,21 +2577,21 @@ function audienceLabel(form) {
   return '—';
 }
 function outreachScheduleText(form) {
-  const duration=form.start&&form.end ? form.start+' 至 '+form.end+'（UTC）':'—';
   if(form.channel==='push') {
-    return form.pushSchedule==='once' ? '单次下发 · '+utcDisplay(form.pushAt) : '时间段下发 · '+duration+' · 每日 '+(form.pushTime||'—');
+    const clock=form.pushClock==='local'?'用户当地时间':'UTC';
+    if(form.pushSchedule==='once') {
+      return form.pushAt?'单次下发 · '+form.pushAt.replace('T',' ')+'（'+clock+'）':'—';
+    }
+    return form.start&&form.end?'时间段下发 · '+form.start+' 至 '+form.end+' · 每日 '+(form.pushTime||'—')+'（'+clock+'）':'—';
   }
+  const duration=form.start&&form.end?form.start+' 至 '+form.end+'（UTC）':'—';
   if(form.trigger==='scheduled') return '定时触发 · '+duration;
-  const times=form.cycle==='weekly' ? '每周 '+form.days.map(day=>outreachWeekdays[Number(day)]).join('、') :
+  const times=form.cycle==='weekly'?'每周 '+form.days.map(day=>outreachWeekdays[Number(day)]).join('、'):
     form.cycle==='monthly'?'每月 '+form.dayOfMonth+' 日':'每天';
   return '周期触发 · '+duration+' · '+times;
 }
-function firstOutreachRun(form) {
-  return form.channel==='push'?OutreachSchedule.nextPushRun(form):form.start+'T00:00';
-}
 function plannedPushAt(record) {
-  const form=record.form;
-  return record.firstAt||(form.pushSchedule==='once'?form.pushAt:form.start+'T'+form.pushTime);
+  return record.firstAt||OutreachSchedule.pushWindow(record.form).first;
 }
 function outreachDisplayState(record) {
   if (['草稿','已停用'].includes(record.state)) return record.state;
@@ -2576,7 +2603,8 @@ function outreachDisplayState(record) {
   }
   const first=atUtc(plannedPushAt(record));
   if (first>now) return '待发送';
-  const last=form.pushSchedule==='once'?first:atUtc(form.end+'T'+form.pushTime);
+  const last=atUtc(record.lastAt||OutreachSchedule.pushWindow(form).last);
+  if(!Number.isFinite(last)) return '执行结束';
   return last<=now?'执行结束':'执行中';
 }
 function updateOutreachStatus() {
@@ -2707,11 +2735,14 @@ function outreachAudienceFields(form) {
     ${form.audience==='group'?'<p class="form-text">实际触达人群取投放范围与所选分组的交集。</p>':''}</div>`;
 }
 function outreachScheduleFields(form) {
-  const dates=input('start','开始日期（UTC）',form.start,'type="date"')+input('end','结束日期（UTC）',form.end,'type="date"');
+  const clock=form.channel==='push'&&form.pushClock==='local'?'用户当地时间':'UTC';
+  const dates=input('start','开始日期（'+clock+'）',form.start,'type="date"')+
+    input('end','结束日期（'+clock+'）',form.end,'type="date"');
   if(form.channel==='push') return `<div class="outreach-form">
     ${select('pushSchedule','下发方式',[['once','单次下发'],['range','时间段下发']],form.pushSchedule,'data-outreach-refresh')}
-    <div class="form-grid two">${form.pushSchedule==='once'?input('pushAt','下发日期和时刻（UTC）',form.pushAt,'type="datetime-local"'):
-      dates+input('pushTime','每日下发时刻（UTC）',form.pushTime,'type="time"')}</div>
+    <div class="form-grid two">${form.pushSchedule==='once'?input('pushAt','下发日期和时刻（'+clock+'）',form.pushAt,'type="datetime-local"'):
+      dates+input('pushTime','每日下发时刻（'+clock+'）',form.pushTime,'type="time"')}</div>
+    <p class="form-text">${form.pushClock==='local'?'按用户所在时区分批。设为 14:00 时，各时区的用户在当地 14:00 下发。':'已排期的存量策略沿用原 UTC 时刻。'}</p>
     ${form.pushSchedule==='range'?'<p class="form-text">起止日期均包含，到点重新筛选人群。同一账号对同一策略最多成功下发一次。</p>':''}</div>`;
   const repeat=form.trigger==='cycle'?select('cycle','重复周期',[['daily','每天'],['weekly','每周'],['monthly','每月']],form.cycle,'data-outreach-refresh')+
     (form.cycle==='weekly'?`<div class="checks" aria-label="星期">${outreachWeekdays.map((day,i)=>`<label><input type="checkbox" name="days" value="${i}" ${form.days.includes(String(i))?'checked':''}>${day}</label>`).join('')}</div>`:
@@ -2735,7 +2766,7 @@ function outreachGroupPreview(form) {
     return user&&(form.region==='全量'||user.region===form.region)&&
       (form.model===allModels||bound(user,form.model).length>0);
   }));
-  return [['分组总人数',new Set(group.members).size+' 人'],['范围内预估人数',found.size+' 人'],['名单时间',group.time]];
+  return [['分组总人数',new Set(group.members).size+' 人'],['范围内预估人数',found.size+' 人'],['名单时间',displayGroupTime(group.time)]];
 }
 function outreachReviewContent(form) {
   const note=form.channel==='push'?'同策略按账号去重，滚动 24 小时每个账号最多成功下发 1 条运营 Push。':
@@ -2749,7 +2780,12 @@ function setupOutreachDraft(id,channel) {
   const item=outreachById(id);
   const key=id||'';
   if(!outreachDraft||outreachDraft.id!==key||(!id&&channel&&outreachDraft.form.channel!==channel)) {
-    outreachDraft={id:key,form:item?freshOutreach(structuredClone(item.form)):freshOutreach({channel:channel||'push'})};
+    const form=item?freshOutreach(structuredClone(item.form)):freshOutreach({channel:channel||'push'});
+    if(item?.form.channel==='push'&&!item.form.pushClock) {
+      form.pushClock=item.state==='草稿'?'local':'utc';
+      if(form.pushClock==='local') Object.assign(form,{pushAt:'',pushTime:'',start:'',end:''});
+    }
+    outreachDraft={id:key,form};
     outreachStep=0;outreachError='';outreachPreviewClosed=false;
   }
 }
@@ -2832,7 +2868,9 @@ function checkOutreachStep(form,step) {
   }
   if(step===3) {
     if(form.channel==='push') {
-      if(!OutreachSchedule.nextPushRun(form)) return '请填写一个未来的 UTC 下发时刻或有效日期区间。';
+      if(!OutreachSchedule.pushWindow(form,Date.now()).first) {
+        return form.pushClock==='local'?'请填写有效的当地排期，至少有一个时区仍有可执行时刻。':'请填写有效的 UTC 排期。';
+      }
     } else {
       if(!form.start||!form.end||form.start>form.end||form.end<isoToday()) return '请填写有效的 UTC 起止日期。';
       if(!outreachPages.includes(form.displayPage||'Home')) return '请选择运营弹窗的展示页面。';
@@ -2871,10 +2909,12 @@ function saveOutreach(publish) {
       if(issue){outreachStep=index;outreachError=issue;renderOutreachEditor(draft.id);return;}
     }
   }
-  const firstAt=publish?firstOutreachRun(form):'';
-  const state=publish?atUtc(firstAt)>Date.now()?'待发布':'已发布':'草稿';
+  const now=Date.now();
+  const window=publish&&form.channel==='push'?OutreachSchedule.pushWindow(form,now):null;
+  const firstAt=publish?(window?.first||form.start+'T00:00'):'';
+  const state=publish?atUtc(firstAt)>now?'待发布':'已发布':'草稿';
   const record={id:before?.id||'ST-'+(Math.max(1000,...outreachRecords.map(row=>Number(row.id.slice(3))))+1),
-    form:structuredClone(form),state,firstAt,created:before?.created||timestamp(),metrics:before?.metrics||{},
+    form:structuredClone(form),state,firstAt,lastAt:window?.last||'',created:before?.created||timestamp(),metrics:before?.metrics||{},
     log:[...(before?.log||[]),[timestamp(),publish?'发布策略':'保存草稿']]};
   outreachRecords=before?outreachRecords.map(row=>row.id===record.id?record:row):[record,...outreachRecords];
   writeStore(outreachKey,outreachRecords);
@@ -2894,9 +2934,12 @@ function renderOutreachDetails(record) {
     </div><aside class="panel commercial-section commercial-side"><h3>App 预览</h3>${renderAppPreview(form)}</aside></div>`;
 }
 function copyOutreach(record) {
+  const form={...structuredClone(record.form),name:record.form.name.slice(0,55)+' 副本'};
+  if(form.channel==='push'&&form.pushClock!=='local') {
+    Object.assign(form,{pushClock:'local',pushAt:'',pushTime:'',start:'',end:''});
+  }
   outreachRecords.unshift({id:'ST-'+(Math.max(1000,...outreachRecords.map(row=>Number(row.id.slice(3))))+1),
-    form:{...structuredClone(record.form),name:record.form.name.slice(0,55)+' 副本'},state:'草稿',
-    firstAt:'',created:timestamp(),metrics:{},log:[[timestamp(),'复制新建']]});
+    form,state:'草稿',firstAt:'',lastAt:'',created:timestamp(),metrics:{},log:[[timestamp(),'复制新建']]});
   writeStore(outreachKey,outreachRecords);
   scope.strategies={};applied.strategies={};paging.strategies=1;
   go(outreachListUrl(record.form.channel));notify('草稿已创建并置顶');
@@ -2920,7 +2963,7 @@ function confirmOutreach(record,action) {
     }
     if (next) {
       record.state=next;
-      if (action==='cancel') record.firstAt='';
+      if (action==='cancel') {record.firstAt='';record.lastAt='';}
       record.log.push([timestamp(),label]);
     } else outreachRecords=outreachRecords.filter(row=>row.id!==record.id);
     writeStore(outreachKey,outreachRecords);
@@ -3132,11 +3175,11 @@ function groupReferenceList(group) {
     ['待发送','执行中','待生效','生效中'].includes(outreachDisplayState(record)));
   const pendingTasks=batchTasks.filter(task=>!task.issued&&(task.sourceGroupId===group.id||
     (!task.sourceGroupId&&task.sourceLabel?.startsWith(group.id+' · '))));
-  const activePlacements=plans.filter(plan=>plan.audienceId===group.id&&
+  const activePlacements=plans.filter(plan=>planTypes.includes(plan.type)&&plan.audienceId===group.id&&
     shelfMode(plan)!=='all'&&['待上架','已上架'].includes(plan.status));
   return [
     ...group.refs,
-    ...activePlacements.map(plan=>'商品与优惠上架 · '+plan.name),
+    ...activePlacements.map(plan=>'订阅优惠上架 · '+plan.name),
     ...active.map(record=>outreachChannels[record.form.channel]+' · '+record.form.name),
     ...pendingTasks.map(task=>'批量权益 · '+task.name+'（名单已锁定）')
   ];
@@ -3210,6 +3253,9 @@ function applySearch(form) {
   if (invalid) {
     const error=form.querySelector('[data-filter-error]');
     error.textContent='开始日期应早于或等于结束日期。';error.hidden=false;return;
+  }
+  if (kind==='users') {
+    for(const field of ['id','email','device']) q[field]=q[field]?.trim()||'';
   }
   if (kind==='orders' && scope.orders.uid) q.uid=scope.orders.uid;
   scope[kind]=q;
