@@ -1399,7 +1399,7 @@ function voucherState(entry,row=entry) {
   return voucherDeadline(entry)<=Date.now()?'已过期':'待启用';
 }
 function benefitTiming(entry) {
-  if(isVoucher(entry)) return '发至账号，领取后生效';
+  if(isVoucher(entry)) return '发至账号，由用户在 App 领取后生效';
   return isPlanOpening(entry)?'确认后立即开通':'任务执行成功后立即入账';
 }
 function benefitLabel(entry) {
@@ -1424,7 +1424,7 @@ function benefitMethodChoices(entry,action) {
   const plan=isPlanOpening(entry);
   return `<div class="compare-cards">
     ${choiceCard(plan?'直接开通':directGrant,plan?'确认后立即生效并计时':'执行成功后立即入账',action,directGrant,entry.method===directGrant)}
-    ${choiceCard(accountVoucher,plan?'用户领取并启用后开始计时':'用户领取后入账或生效',action,accountVoucher,isVoucher(entry))}
+    ${choiceCard(accountVoucher,plan?'用户在 App 启用后开始计时':'用户在 App 领取后入账或生效',action,accountVoucher,isVoucher(entry))}
   </div>`;
 }
 function benefitDeadlineField(entry) {
@@ -1589,7 +1589,7 @@ function benefitTaskActions(task) {
     (!validateBenefit(task)?linkAction('预览下发','run-benefit-task',task.id):'')+
     linkAction('删除','delete-benefit-task',task.id,'danger');
   if(task.status==='发放失败'&&isActivityBenefit(task.item)) return view+linkAction('重试','retry-benefit-task',task.id);
-  return voucherState(task)==='待启用'?view+linkAction('App 权益预览','preview-voucher',task.id):view;
+  return view;
 }
 function renderBenefitTasks(user) {
   const records=benefitTasks.filter(task=>task.uid===user.id&&(!benefitTaskFilter||task.status===benefitTaskFilter));
@@ -1610,7 +1610,7 @@ function benefitMethodLabel(task) {
 }
 function voucherTimes(task,row=task) {
   const opened=planOpenings.find(record=>record.taskId===task.id);
-  return [['启用截止日期',isVoucher(task)?task.deadline+' UTC（含当天）':'—'],
+  return [...(isVoucher(task)?[['启用入口','用户在 App 领取并启用'],['启用截止日期',task.deadline+' UTC（含当天）']]:[]),
     ['实际启用时间',row.redeemedAt],['权益生效时间',row.redeemedAt],
     ['权益到期时间',opened?utcDisplay(opened.endAt.slice(0,16)):'—'],
     ['最近启用失败原因',row.activationError],['撤回时间',row.revokedAt]];
@@ -1623,17 +1623,9 @@ function viewBenefitTask(task) {
     ['任务状态',task.status],['权益券状态',isLegacyGrant(task)?task.redemption:voucherState(task)],
     ['发放失败原因',task.reason],['用途',task.purpose],['创建时间',task.created],['发放时间',task.issued],
     ...voucherTimes(task),['操作人','演示运营']
-  ]),canRevoke?'撤回权益券':'',canRevoke?()=>updateVoucher(task.id,task.uid,true):null,true,canRevoke);
+  ]),canRevoke?'撤回权益券':'',canRevoke?()=>revokeVoucher(task.id,task.uid):null,true,canRevoke);
 }
-function previewVoucher(task,row=task) {
-  const uid=row.uid||task.uid;
-  showDialog('App 权益预览',`<div class="plan-eligibility"><span>账号权益券</span><strong>${esc(benefitLabel(task))} · ${esc(benefitAmount(task))}</strong></div>
-    ${shoppingSummary([['用户 ID',uid],['权益券状态',voucherState(task,row)],
-      ['启用截止日期（UTC）',task.deadline],['生效说明',isPlanOpening(task)?'领取并启用后开始计时':'领取后入账']])}
-    <p class="error form-space" id="voucher-error" hidden></p>`,
-    '领取并启用',()=>updateVoucher(task.id,uid,false));
-}
-function updateVoucher(id,uid,revoke) {
+function revokeVoucher(id,uid) {
   const batch=id.startsWith('BP-');
   const latest=readStore(batch?batchKey:benefitKey,batch?batchTasks:benefitTasks);
   const task=latest.find(entry=>entry.id===id);
@@ -1643,28 +1635,18 @@ function updateVoucher(id,uid,revoke) {
     render();
     return;
   }
-  const user=memberById(uid);
   planOpenings=readStore(planOpenKey,planOpenings);
-  const prior=planOpenings.find(entry=>entry.taskId===id&&entry.uid===uid);
-  if(revoke&&prior) {notify('权益已启用，请刷新原记录。','warning');return false;}
-  const issue=revoke||prior?'':isPlanOpening(task)?planOpeningIssue(user):canUseBenefit(user)?'':'当前账号不可用。';
-  if(!revoke&&!issue&&isPlanOpening(task)&&!prior&&!recordPlanOpening(user,task,id)) return false;
-  const time=timestamp();
-  const updated={...row,activationError:issue||row.activationError,
-    ...(revoke?{revokedAt:time}:issue?{}:{redeemedAt:prior?utcDisplay(prior.openedAt.slice(0,16)):time})};
+  if(planOpenings.some(entry=>entry.taskId===id&&entry.uid===uid)) {
+    notify('权益已启用，请刷新原记录。','warning');
+    return false;
+  }
+  const updated={...row,revokedAt:timestamp()};
   const saved=batch?persistBatchTasks(latest.map(entry=>entry.id===id?{
     ...task,recipients:task.recipients.map(member=>member.uid===uid?updated:member)
   }:entry)):saveSingleTask(updated);
   if(!saved) return false;
-  if(issue) {
-    const error=modal.querySelector('#voucher-error');
-    error.textContent=issue+' 权益券保留至原启用截止时间。';
-    error.hidden=false;
-    render();
-    return false;
-  }
   render();
-  notify(revoke?'已撤回权益券':'已模拟领取并启用');
+  notify('已撤回权益券');
 }
 function retryBenefitTask(task) {
   if (task.status!=='发放失败') return;
@@ -1686,11 +1668,11 @@ function planOpeningIssue(user) {
     return '该账号有历史到期套餐，开通资格待联调确认。';
   return '';
 }
-function recordPlanOpening(user,entry,taskId='') {
+function recordPlanOpening(user,entry) {
   const days=planOpeningDays(entry);
   const now=new Date();
   const record={uid:user.id,tier:planOpeningTiers.get(entry.item),days,
-    reason:(entry.planReason||entry.purpose).trim(),taskId,
+    reason:entry.planReason.trim(),
     openedAt:now.toISOString(),endAt:new Date(now.getTime()+days*DAY).toISOString(),operator:'演示运营'};
   const updated=[record,...planOpenings];
   try {localStorage.setItem(planOpenKey,JSON.stringify(updated));}
@@ -2013,8 +1995,7 @@ function renderBatchDetail(task) {
         <div class="batch-result-table">${table(['用户 ID','地区','发放结果',usesVoucher?'权益券状态':'入账状态',
           '尝试次数','原因',...(usesVoucher?[{html:'操作',cls:'actions'}]:[])],output.map(row=>{
           const state=voucherState(task,row);
-          const actions=usesVoucher?[htmlCell(linkAction('查看','view-batch-recipient',row.uid)+
-            (state==='待启用'?linkAction('App 权益预览','preview-batch-voucher',row.uid):''),'actions')]:[];
+          const actions=usesVoucher?[htmlCell(linkAction('查看','view-batch-recipient',row.uid),'actions')]:[];
           return [row.uid,row.region,htmlCell(batchStatusTag(task,row.state)),usesVoucher?state:row.redeemedAt?'已入账':'—',
             row.attempts,row.reason||row.activationError,...actions];
         }))}</div>
@@ -2034,7 +2015,7 @@ function viewBatchRecipient(task,row) {
   showDialog('账号权益券详情',shoppingSummary([
     ['用户 ID',row.uid],['任务编号',task.id],['权益',benefitLabel(task)],['权益券状态',voucherState(task,row)],
     ['发放时间',row.issuedAt||task.issued],...voucherTimes(task,row)
-  ]),pending?'撤回权益券':'',pending?()=>updateVoucher(task.id,row.uid,true):null,true,pending);
+  ]),pending?'撤回权益券':'',pending?()=>revokeVoucher(task.id,row.uid):null,true,pending);
 }
 function retryBatch(id) {
   const task=batchById(id);
@@ -3288,14 +3269,10 @@ function handleAction(action, id) {
     case 'batch-method':
       collectBatch();batchDraft.method=id;batchDraft.error='';renderBatchEditor();break;
     case 'retry-batch':retryBatch(navPath()[1]);break;
-    case 'view-batch-recipient':
-    case 'preview-batch-voucher':{
+    case 'view-batch-recipient':{
       const batch=batchById(navPath()[1]);
       const row=batch?.recipients.find(entry=>entry.uid===id);
-      if(row) {
-        if(action==='view-batch-recipient') viewBatchRecipient(batch,row);
-        else previewVoucher(batch,row);
-      }
+      if(row) viewBatchRecipient(batch,row);
       break;
     }
     case 'new-benefit':{
@@ -3323,7 +3300,6 @@ function handleAction(action, id) {
       },false,true);
       break;
     case 'retry-benefit-task':if(task)retryBenefitTask(task);break;
-    case 'preview-voucher':if(task)previewVoucher(task);break;
     case 'reset-plans':reset('plans');break;
     case 'reset-strategies':reset('strategies');break;
     case 'reset-banners':reset('banners');break;
