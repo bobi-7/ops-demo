@@ -481,14 +481,15 @@ const modal = document.querySelector('#dialog');
 const openMenus = new Set(['用户管理','订单管理','运营管理']);
 const scope = {users:{app:'Parallens'},orders:{app:'Parallens'},groups:{},plans:{},strategies:{},banners:{app:'Parallens'},'batch-benefits':{}};
 const applied = {users:{...scope.users},orders:{...scope.orders},groups:{},plans:{},strategies:{},banners:{...scope.banners},'batch-benefits':{}};
-const paging = {users:1,orders:1,groups:1,plans:1,strategies:1,banners:1,'batch-benefits':1};
-const sizes = {users:10,orders:10,groups:10,plans:10,strategies:10,banners:10,'batch-benefits':10};
+const paging = {'group-members':1,users:1,orders:1,groups:1,plans:1,strategies:1,banners:1,'batch-benefits':1};
+const sizes = {'group-members':50,users:10,orders:10,groups:10,plans:10,strategies:10,banners:10,'batch-benefits':10};
 const checked = new Set();
 let moreFilters = false;
 let detailTab = 'plan';
 let detailBack = '#/users';
 let orderBack = '#/orders';
 let wizard;
+let openGroupDetailId;
 let benefit;
 let notification;
 let notificationRoute='';
@@ -623,12 +624,14 @@ function pageOf(name, data) {
   paging[name] = Math.max(1,Math.min(paging[name],count));
   return data.slice((paging[name]-1)*sizes[name],paging[name]*sizes[name]);
 }
+const memberPageSizes=[50,100,200];
 function pager(name,total) {
+  const sizeOptions=name==='group-members'?memberPageSizes:['users','strategies'].includes(name)?[10,20,50,100]:[10,20,50];
   const page = paging[name], size = sizes[name], count = Math.max(1,Math.ceil(total/size));
   const control = (label,i,disabled=false) => `<button class="button ${i===page && label===String(i) ? 'selected' : ''}" type="button" data-action="page" data-id="${name}:${i}" ${disabled?'disabled':''}>${label}</button>`;
   return `<div class="pager"><span>共 ${total} 条</span><label><select class="control page-size" data-page-size="${name}" aria-label="每页条数">
-    ${(['users','strategies'].includes(name)?[10,20,50,100]:[10,20,50]).map(n=>option(n,n+' 条/页',size)).join('')}</select></label>${control('‹',page-1,page===1)}
-    ${Array.from({length:count},(_,i)=>control(String(i+1),i+1)).join('')}${control('›',page+1,page>=count)}</div>`;
+    ${sizeOptions.map(n=>option(n,n+' 条/页',size)).join('')}</select></label>${control('‹',page-1,page===1)}
+    ${name==='group-members'?`<span>第 ${page} / ${count} 页</span>`:Array.from({length:count},(_,i)=>control(String(i+1),i+1)).join('')}${control('›',page+1,page>=count)}</div>`;
 }
 
 let userSort = 'desc';
@@ -1038,7 +1041,7 @@ function renderGroups() {
   const rows=pageOf('groups',data).map(group=>[
     htmlCell(`<a href="#/groups/${group.id}">${esc(group.name)}</a>`,'group-name'),
     group.id,
-    htmlCell(esc(group.members.length),'group-count'),
+    htmlCell(esc(group.memberInputs?.length??group.members.length),'group-count'),
     htmlCell(statusTag(currentGroupStatus(group))+(group.failed?' '+tag('计算失败','orange'):'')),
     groupLabels(group.type),htmlCell(compactTags(group.tags)),
     htmlCell(esc(conditionText(group)),'wrap'),
@@ -1067,23 +1070,42 @@ function renderGroups() {
   syncGroupScroll();
 }
 window.addEventListener('resize',syncGroupScroll);
-function memberRows(list,series,selectable=false) {
+function memberRows(list,series) {
   return list.map(user => [
-    ...(selectable ? [htmlCell(`<input type="checkbox" data-member="${user.id}" aria-label="选择 ${user.id}" ${wizard.selected.has(user.id)?'checked':''}>`)] : []),
     htmlCell(`<a href="#/users/${user.id}" data-detail-from="${esc(location.hash || '#/groups')}">${user.id}</a>`),
     user.email,user.region,series||seriesOf(user),htmlCell(currentPlanCell(user)),bound(user,series).length,user.login
   ]);
 }
 const previewColumns = ['用户 ID','邮箱','地区','产品系列','当前套餐','绑定设备数','最近登录时间'];
+const fixedGroupColumns=['录入的用户 ID 或邮箱',...previewColumns];
+function groupMemberItems(group) {
+  return group.memberInputs??group.members.map(id=>({value:id,id}));
+}
+function visibleGroupAccount(item,series) {
+  const user=item.id?memberById(item.id):null;
+  return user && (!series || bound(user,series).length) ? user : null;
+}
 function renderGroupDetail(group) {
-  const result=group.members.map(memberById).filter(Boolean);
+  if (openGroupDetailId!==group.id) {
+    openGroupDetailId=group.id;
+    paging['group-members']=1;
+    sizes['group-members']=50;
+  }
+  const items=groupMemberItems(group);
+  const currentPage=pageOf('group-members',items);
+  const hasInputs=Array.isArray(group.memberInputs);
+  const listRows=currentPage.flatMap(item=>{
+    const user=visibleGroupAccount(item,hasInputs?group.series:'');
+    const details=user?memberRows([user],group.series)[0]:previewColumns.map(()=>'');
+    return hasInputs?[[item.value,...details]]:user?[details]:[];
+  });
   main.innerHTML=crumb('用户管理','分组详情',groupTitle)+pageHead('分组详情',button('返回分组列表','go-groups'))+`
     <div class="stack">
       ${block(group.name,infos([['分组编号',group.id],['类型',groupLabels(group.type)],['状态',currentGroupStatus(group)],
-        ['人数',result.length],['名单时间',displayGroupTime(group.time)],['引用模块',groupReferenceList(group).join('、')],['分组标签',group.tags.join('、')],['定义描述',group.desc]]))}
+        ['人数',items.length],['名单时间',displayGroupTime(group.time)],['引用模块',groupReferenceList(group).join('、')],['分组标签',group.tags.join('、')],['定义描述',group.desc]]))}
       ${group.failed?'<div class="callout warn">本次计算失败，以下为最近一次成功名单。</div>':''}
       ${block('分组条件',`<p class="small" style="margin:0">${esc(conditionText(group))}</p>`)}
-      ${block('用户名单',table(previewColumns,memberRows(result,group.series)))}
+      ${block('用户名单',table(hasInputs?fixedGroupColumns:previewColumns,listRows)+pager('group-members',items.length))}
     </div>`;
 }
 
@@ -1092,8 +1114,9 @@ function wizardDraft(source=null,editing=false) {
     editing:editing ? source.id : '',type:source?.type || 'rule',series:source?.series || '',
     match:'all',legacyMatch:source?.match==='any',rules:editableRules(source?.rules),category:'全部',
     name:source ? editing ? source.name : source.name+' 副本' : '',desc:source?.desc || '',
-    tags:new Set(source?.tags || []),importIds:'',fileName:'',missing:[],step:1,
-    selected:new Set(source?.members || []),preview:[],query:'',previewPage:1,previewSize:50,sort:'desc',error:''
+    tags:new Set(source?.tags || []),importIds:'', fileName:'', step:1,
+    fixedEntries:source?groupMemberItems(source).map(item=>({...item,source:'已保存'})):[],
+    appliedImport:'', duplicateImports:0, preview:[],query:'',previewPage:1,previewSize:50,sort:'desc',error:''
   };
 }
 function newWizard(source=null,editing=false) {
@@ -1164,39 +1187,83 @@ function wizardSettings() {
     </section>
     ${w.type==='rule'?ruleCatalog():`<section class="panel padded fixed-import">
       <h3>指定用户名单</h3>
-      <label class="field"><span class="label">粘贴用户 ID</span><textarea class="control" name="importIds" data-wizard placeholder="每行一个用户 ID，例如 PL1001">${esc(w.importIds)}</textarea></label>
+      <label class="field"><span class="label">用户 ID 或邮箱</span><textarea class="control" name="importIds" data-wizard placeholder="每行一个，可混合输入，如 PL1001 或 bird02@example.com">${esc(w.importIds)}</textarea></label>
       <label class="field import-box form-space"><span class="label">上传 CSV 或 TXT</span><input type="file" accept=".csv,.txt" id="group-file">
         ${w.fileName?`<span class="small muted">${esc(w.fileName)}</span>`:''}</label>
-      <p class="small muted" style="margin-bottom:0">也可在预览名单中直接勾选账号。</p>
+      <p class="small muted" style="margin-bottom:0">导入后可在「核对名单」中手动添加或移除。</p>
     </section>`}
   </div>`;
 }
+function fixedGroupSnapshot(w) {
+  const byId=new Map(users.map(user=>[user.id.toLowerCase(),user]));
+  const byEmail=new Map();
+  for (const user of users) {
+    const key=user.email.trim().toLowerCase();
+    if (!key) continue;
+    byEmail.set(key,byEmail.has(key)?null:user);
+  }
+  // Keep every entered item. Existing business IDs remain stable if the account changes email.
+  return w.fixedEntries.map(row=>{
+    const key=row.value.toLowerCase();
+    const user=row.id?byId.get(row.id.toLowerCase()):key.includes('@')?byEmail.get(key):byId.get(key);
+    const id=user && (!w.series || bound(user,w.series).length) ? user.id : undefined;
+    return {value:row.value,id};
+  });
+}
+function pastedIdentifiers(text) {
+  return text.replace(/^\uFEFF/,'').split(/[\n,，;；\s]+/)
+    .map(value=>value.replace(/^"|"$/g,'').trim())
+    .filter(value=>value && value!=='/' && !/^(id|用户id|邮箱|email|user_id|电子邮箱|用户)$/i.test(value));
+}
+function fixedListPreview() {
+  const w=wizard;
+  const rows=w.fixedEntries.map((row,index)=>({...row,index}));
+  const filtered=rows.filter(r=>includes(r.value,w.query));
+  const pages=Math.max(1,Math.ceil(filtered.length/w.previewSize));
+  w.previewPage=Math.min(pages,w.previewPage);
+  const start=(w.previewPage-1)*w.previewSize;
+  const page=filtered.slice(start,start+w.previewSize);
+  return `<section class="panel wizard-preview" aria-label="核对名单">
+    <div class="table-header"><div><strong>名单共 ${rows.length} 项</strong> ${w.duplicateImports?tag('导入时已合并重复 '+w.duplicateImports+' 项'):''}</div></div>
+    <div class="padded" style="padding-top:0">
+      <div class="small muted">${esc(conditionText(w))} · 生成时保存当前名单</div>
+      <form data-fixed-add class="preview-tools form-space">${input('identifier','手动添加', '', 'placeholder="输入用户 ID 或邮箱" required')}
+        <button type="submit" class="button primary">添加</button></form>
+      <form data-preview-search class="preview-tools form-space">${input('lookup','查找已录入项',w.query,'placeholder="用户 ID / 邮箱"')}
+        <button type="submit" class="button">搜索</button></form>
+    </div>
+    ${table(['录入的用户 ID 或邮箱','来源','操作'],page.map(r=>[
+      r.value,r.source,htmlCell(linkAction('移除','remove-fixed-entry',r.index))
+    ]))}
+    ${wizardPreviewPager(w,pages,filtered.length)}
+  </section>`;
+}
+function wizardPreviewPager(w,pages,total) {
+  return `<div class="pager"><span>共 ${total} 条 · 第 ${w.previewPage} / ${pages} 页</span>
+    <label><select class="control page-size" data-preview-page-size aria-label="每页条数">
+      ${memberPageSizes.map(size=>option(size,size+' 条/页',w.previewSize)).join('')}</select></label>
+    <button class="button" type="button" data-action="preview-prev" ${w.previewPage<=1?'disabled':''}>‹</button>
+    <button class="button" type="button" data-action="preview-next" ${w.previewPage>=pages?'disabled':''}>›</button></div>`;
+}
 function wizardPreview() {
   const w=wizard;
+  if (w.type==='fixed') return fixedListPreview();
   const matching=w.preview.filter(user=>includes(user.id,w.query)||includes(user.email,w.query))
     .sort((a,b)=>(w.sort==='desc'?b.login.localeCompare(a.login):a.login.localeCompare(b.login))||a.id.localeCompare(b.id));
-  const numPages=Math.max(1,Math.ceil(matching.length/w.previewSize));
-  w.previewPage=Math.min(numPages,w.previewPage);
-  const page=matching.slice((w.previewPage-1)*w.previewSize,w.previewPage*w.previewSize);
-  const selectable=w.type==='fixed';
-  const columns=[...(selectable ? ['勾选'] : []),...previewColumns.slice(0,-1),{
+  const pages=Math.max(1,Math.ceil(matching.length/w.previewSize));
+  w.previewPage=Math.min(pages,w.previewPage);
+  const start=(w.previewPage-1)*w.previewSize;
+  const columns=[...previewColumns.slice(0,-1),{
     html:`<button type="button" class="link-button" data-action="sort-preview">最近登录时间 ${w.sort==='desc'?'↓':'↑'}</button>`
   }];
   return `<section class="panel wizard-preview">
-    <div class="table-header split"><div><strong>命中 ${w.preview.length} 人</strong> ${selectable?tag('已选 '+w.selected.size+' 人','blue'):''}</div>
-      ${selectable? `<div class="button-row">${button('勾选当前页','pick-page')}${button('勾选全部命中','pick-all')}${linkAction('清空勾选','pick-none')}</div>`:''}</div>
+    <div class="table-header"><strong>命中 ${w.preview.length} 人</strong></div>
     <div class="padded" style="padding-top:0"><div class="small muted">${esc(conditionText(w))}</div>
-      ${w.missing.length?`<div class="callout warn form-space">有 ${w.missing.length} 个导入 ID 未匹配当前范围。</div>`:''}
       <form data-preview-search class="preview-tools form-space">${input('lookup','名单内搜索',w.query,'placeholder="用户 ID / 邮箱"')}
         <button type="submit" class="button">搜索</button></form>
     </div>
-    ${table(columns,memberRows(page,w.series,selectable))}
-    <div class="pager"><span>第 ${w.previewPage} / ${numPages} 页</span>
-      <label><select class="control page-size" data-preview-page-size aria-label="每页条数">
-        ${[50,100,200].map(size=>option(size,size+' 条/页',w.previewSize)).join('')}
-      </select></label>
-      <button class="button" type="button" data-action="preview-prev" ${w.previewPage<=1?'disabled':''}>‹</button>
-      <button class="button" type="button" data-action="preview-next" ${w.previewPage>=numPages?'disabled':''}>›</button></div>
+    ${table(columns,memberRows(matching.slice(start,start+w.previewSize),w.series))}
+    ${wizardPreviewPager(w,pages,matching.length)}
   </section>`;
 }
 function wizardCompletion() {
@@ -1205,7 +1272,7 @@ function wizardCompletion() {
     <div class="group-name-input">${input('name','分组名称',w.name,'data-wizard placeholder="请输入分组名称"')}</div>
     <label class="group-description"><span>定义描述</span><textarea class="control" name="desc" data-wizard placeholder="描述此分组的使用场景">${esc(w.desc)}</textarea></label>
     ${groupTagField()}
-    <div class="callout">${groupLabels(w.type)} · ${w.series||'全部系列'} · ${w.type==='rule'?w.preview.length:w.selected.size} 个账号</div>
+    <div class="callout">${groupLabels(w.type)} · ${w.series||'全部系列'} · ${w.type==='rule'?w.preview.length:w.fixedEntries.length} 项</div>
   </div>`);
 }
 function renderWizard() {
@@ -1214,7 +1281,7 @@ function renderWizard() {
   const title=w.editing?'编辑用户分组':'新建用户分组';
   main.innerHTML=crumb('用户管理',title,groupTitle)+pageHead(title)+`
     <div class="group-wizard">
-      <ol class="panel wizard-steps" aria-label="创建步骤">${['配置分组','预览名单','命名生成'].map((label,i)=>
+      <ol class="panel wizard-steps" aria-label="创建步骤">${['配置分组',w.type==='fixed'?'核对名单':'预览名单','命名生成'].map((label,i)=>
         `<li class="wizard-step ${w.step===i+1?'current':w.step>i+1?'done':''}" ${w.step===i+1?'aria-current="step"':''}>
         <span class="step-number" aria-hidden="true">${w.step>i+1?'✓':i+1}</span><span>${label}</span></li>`).join('')}</ol>
       <div id="wizard-body">${[wizardSettings,wizardPreview,wizardCompletion][w.step-1]()}</div>
@@ -1223,33 +1290,41 @@ function renderWizard() {
         <div class="button-row">
           ${button('取消','go-groups')}
           ${w.step>1?button('上一步','wizard-prev'):''}
-          ${button(w.step===3?(w.editing?'保存分组':'生成分组'):w.step===1?'预览名单':'下一步','wizard-next','primary')}
+          ${button(w.step===3?(w.editing?'保存分组':'生成分组'):w.step===1?(w.type==='fixed'?'核对名单':'预览名单'):'下一步','wizard-next','primary')}
         </div>
       </div>
     </div>`;
 }
 function refreshGroupSettings(action,id) {
   wizard.error='';
+  if (action==='wizard-type') renderWizard();
   const body=main.querySelector('#wizard-body');
-  body.innerHTML=wizardSettings();
+  if (action!=='wizard-type') body.innerHTML=wizardSettings();
   main.querySelector('#wizard-error').textContent='';
   const control=[...body.querySelectorAll('[data-action]')].find(e=>e.dataset.action===action&&e.dataset.id===id);
   control?.focus({preventScroll:true});
 }
 function updatePreview() {
   const w=wizard;
-  w.query=''; w.previewPage=1; w.sort='desc'; w.missing=[];
+  w.query=''; w.previewPage=1; w.sort='desc';
   if (w.type==='rule') {
     w.preview=ruleUsers(w);
-  } else {
-    w.preview=users.filter(user=>!w.series||bound(user,w.series).length);
-    const ids=w.importIds.split(/[\s,，;；]+/).filter(term=>term && !/^(id|用户id|用户)$/i.test(term)).map(term=>term.replace(/^"|"$/g,'').toUpperCase());
-    const valid=new Set(w.preview.map(user=>user.id));
-    for (const id of new Set(ids)) {
-      if (valid.has(id)) w.selected.add(id);
-      else w.missing.push(id);
+    return;
+  }
+  if (w.importIds!==w.appliedImport) {
+    w.fixedEntries=w.fixedEntries.filter(row=>row.source!=='导入');
+    const existing=new Set(w.fixedEntries.map(row=>row.value.toLowerCase()));
+    w.duplicateImports=0;
+    for (const value of pastedIdentifiers(w.importIds)) {
+      const key=value.toLowerCase();
+      if (existing.has(key)) {
+        w.duplicateImports++;
+        continue;
+      }
+      w.fixedEntries.push({value,source:'导入'});
+      existing.add(key);
     }
-    w.selected=new Set([...w.selected].filter(id=>valid.has(id)));
+    w.appliedImport=w.importIds;
   }
 }
 function timestamp() {
@@ -1259,7 +1334,9 @@ function wizardNext() {
   const w=wizard;
   w.error='';
   if (w.step===1) {
-    if (w.type==='rule' && !w.series && !w.rules.length) {
+    if (w.type==='fixed' && w.fileLoading) {
+      w.error='正在读取文件，请稍候。';
+    } else if (w.type==='rule' && !w.series && !w.rules.length) {
       w.error='请选择一个产品系列或至少一个筛选条件。';
     } else if (w.type==='rule' && w.rules.some(rule=>rule.op!=='preset'||!firstReleaseGroupFields.has(rule.field))) {
       w.error='请移除首期未开放的条件，或改用首期预设取值后再预览。';
@@ -1268,18 +1345,22 @@ function wizardNext() {
       w.step++;
     }
   } else if (w.step===2) {
-    if (w.type==='fixed' && !w.selected.size) w.error='请勾选至少一个账号。';
+    if (w.type==='fixed' && !w.fixedEntries.length) w.error='请至少录入一个用户 ID 或邮箱。';
     else w.step++;
   } else if (!w.name.trim()) {
     w.error='请输入分组名称。';
   } else {
+    const memberInputs=w.type==='fixed'?fixedGroupSnapshot(w):undefined;
+    const members=memberInputs
+      ? [...new Set(memberInputs.flatMap(item=>item.id?[item.id]:[]))]
+      : w.preview.map(user=>user.id);
     const current=groupById(w.editing);
     const group={
       id:current?.id||makeGroupId(),name:w.name.trim(),desc:w.desc.trim(),series:w.series,type:w.type,match:w.match,
       rules:w.type==='rule'?w.rules.map(rule=>({...rule})):[],
       tags:[...w.tags].filter(name=>tagCatalog.includes(name)),
       time:timestamp(),created:current?.created||timestamp().slice(0,10),status:'未引用',refs:[],
-      members:w.type==='rule'?w.preview.map(user=>user.id):[...w.selected]
+      members,memberInputs
     };
     groups=current?groups.map(entry=>entry.id===current.id?group:entry):[group,...groups];
     saveGroups();
@@ -1332,11 +1413,17 @@ function exportUserDialog() {
   });
 }
 function exportGroup(group) {
-  const list=group.members.map(memberById).filter(Boolean);
-  if (!list.length) { notify('当前分组暂无可导出的账号');return; }
-  csvDownload(group.id+'-用户分组.csv',previewColumns,list.map(user=>
-    [user.id,user.email,user.region,group.series||seriesOf(user),currentPlanText(user),bound(user,group.series).length,user.login]));
-  notify('已导出 '+list.length+' 人');
+  const hasInputs=Array.isArray(group.memberInputs);
+  const rows=groupMemberItems(group).flatMap(item=>{
+    const user=visibleGroupAccount(item,hasInputs?group.series:'');
+    const detail=user
+      ? [user.id,user.email,user.region,group.series||seriesOf(user),currentPlanText(user),bound(user,group.series).length,user.login]
+      : previewColumns.map(()=>'');
+    return hasInputs?[[item.value,...detail]]:user?[detail]:[];
+  });
+  if (!rows.length) { notify('当前分组暂无可导出的名单');return; }
+  csvDownload(group.id+'-用户分组.csv',hasInputs?fixedGroupColumns:previewColumns,rows);
+  notify('已导出 '+rows.length+' 条');
 }
 function showOrder(order) {
   const user=memberById(order.uid);
@@ -2080,6 +2167,9 @@ function userGiftRows(user) {
 
 const planCatalogPages=['My Plan','Subscription'];
 const planTypes=['档位升级','周期变更','到期回流'];
+const shelfAudiences=[['all','全部符合资格用户'],['rule','指定规则分组']];
+const shelfMode=entry=>entry.audience||'all';
+const isSupportedPlan=entry=>planTypes.includes(entry.type)&&shelfAudiences.some(([mode])=>mode===shelfMode(entry));
 const planCatalog=[
   {id:'upgrade-month',type:'档位升级',source:'BIRD-PLUS-M',target:'BIRD-PRO-M',
     eligibility:'Plus 月付已付费，且当前订阅仍有效',markets:regions,ready:true},
@@ -2111,7 +2201,7 @@ if (!plans) {
   writeStore(planKey,plans);
 }
 let planDraft=null;
-const planById=id=>plans.find(plan=>plan.id===id&&planTypes.includes(plan.type));
+const planById=id=>plans.find(plan=>plan.id===id&&isSupportedPlan(plan));
 const planSku=id=>planSkus.find(sku=>sku.id===id);
 const planOffering=id=>planCatalog.find(item=>item.id===id);
 function atUtc(dateTime) {return dateTime ? Date.parse(dateTime+'Z') : NaN;}
@@ -2132,7 +2222,7 @@ function updatePlanStatuses() {
   const now=Date.now();
   let changed=false;
   for (const entry of plans) {
-    if(!planTypes.includes(entry.type)) continue;
+    if(!isSupportedPlan(entry)) continue;
     if (entry.status==='待上架' && atUtc(entry.startAt)<=now) {
       entry.status='已上架';
       entry.log.push([utcDisplay(entry.startAt),'定时上架']);
@@ -2147,7 +2237,7 @@ function updatePlanStatuses() {
   if (changed) writeStore(planKey,plans);
 }
 function filterPlans(query) {
-  return plans.filter(plan=> planTypes.includes(plan.type) &&
+  return plans.filter(plan=> isSupportedPlan(plan) &&
     (includes(plan.name,query.name)||includes(plan.id,query.name)) &&
     (!query.type||plan.type===query.type) &&
     (!query.region||plan.region===query.region||plan.region==='全量'&&planOffering(plan.offering)?.markets.includes(query.region)) &&
@@ -2163,41 +2253,39 @@ function planActions(plan) {
   if (plan.status==='待上架') return view+linkAction('取消定时','cancel-plan',plan.id);
   return view+linkAction('复制新建','reissue-plan',plan.id);
 }
-const shelfAudiences=[
-  ['all','全部符合资格用户'],['rule','指定规则分组'],['fixed','固定名单']
-];
-const shelfMode=entry=>entry.audience||'all';
 function shelfGroup(entry) {
+  if(shelfMode(entry)!=='rule') return null;
   const group=groupById(entry.audienceId);
-  return group?.type===shelfMode(entry)?group:null;
+  return group?.type==='rule'?group:null;
 }
 function shelfAudienceError(entry) {
   if(shelfMode(entry)==='all') return '';
   const group=shelfGroup(entry);
-  if(!group) return '请选择有效的'+(shelfMode(entry)==='rule'?'规则分组。':'固定名单。');
-  if(group.status==='已停用') return '所选名单已停用，请更换。';
+  if(!group) return '请选择有效的规则分组。';
+  if(group.status==='已停用') return '所选规则分组已停用，请更换。';
   if(group.failed||!Array.isArray(group.members)) return '名单当前不可用，请重算或更换。';
-  if(shelfMode(entry)==='rule'&&!group.time) return '规则分组尚无可用快照。';
+  if(!group.time) return '规则分组尚无可用快照。';
   return '';
 }
 function shelfAudienceText(entry) {
   if(shelfMode(entry)==='all') return shelfAudiences[0][1];
   const group=shelfGroup(entry);
-  return (shelfMode(entry)==='rule'?'规则分组':'固定名单')+' · '+(group?.name||entry.audienceName||'未选择');
+  return '规则分组 · '+(group?.name||entry.audienceName||'未选择');
 }
 function shelfRegions(entry) {
   return entry.region==='全量'?planOffering(entry.offering)?.markets||[]:[entry.region];
 }
-function shelfMembers(entry,markets=shelfRegions(entry)) {
-  const members=entry.fixedMembers||shelfGroup(entry)?.members||[];
-  return [...new Set(members)].filter(uid=>markets.includes(memberById(uid)?.region));
+function shelfMemberCount(entry,group) {
+  const markets=shelfRegions(entry);
+  const members=Array.isArray(group.members)?group.members:[];
+  return new Set(members.filter(uid=>markets.includes(memberById(uid)?.region))).size;
 }
 function shelfAudienceRows(entry) {
   const group=shelfGroup(entry);
   return [['展示人群',shelfAudienceText(entry)],...(group?[
     ['分组编号',group.id],
-    ['名单时间',displayGroupTime(entry.audienceTime&&shelfMode(entry)==='fixed'?entry.audienceTime:group.time)],
-    [shelfMode(entry)==='fixed'?'锁定账号数':'快照账号数',shelfMembers(entry).length+' 人（地区范围内）']
+    ['名单时间',displayGroupTime(group.time)],
+    ['快照账号数',shelfMemberCount(entry,group)+' 人（地区范围内）']
   ]:[])];
 }
 function shelfConflicts(entry) {
@@ -2205,18 +2293,13 @@ function shelfConflicts(entry) {
   if(!offering) return [];
   const start=entry.mode==='定时上架'?atUtc(entry.startAt):Date.now();
   const end=atUtc(entry.endAt)||Infinity;
+  const markets=shelfRegions(entry);
   return plans.filter(plan=>{
     const other=planOffering(plan.offering);
-    if(plan.id===entry.id||!['已上架','待上架'].includes(plan.status)||!other?.ready||
+    if(!isSupportedPlan(plan)||plan.id===entry.id||!['已上架','待上架'].includes(plan.status)||!other?.ready||
        other.target!==offering.target||plan.display!==entry.display||plan.offering===entry.offering) return false;
     if(!(start<(atUtc(plan.endAt)||Infinity)&&atUtc(plan.startAt)<end)) return false;
-    const markets=shelfRegions(entry).filter(region=>shelfRegions(plan).includes(region));
-    if(!markets.length) return false;
-    if(shelfMode(entry)==='fixed'&&shelfMode(plan)==='fixed') {
-      const first=new Set(shelfMembers(entry,markets));
-      return shelfMembers(plan,markets).some(uid=>first.has(uid));
-    }
-    return true;
+    return shelfRegions(plan).some(region=>markets.includes(region));
   });
 }
 function renderPlans() {
@@ -2253,7 +2336,6 @@ function startPlan(entry=null,copy=false) {
   planDraft=entry?{...entry,step:0,error:''}:freshPlan();
   if (copy) {
     Object.assign(planDraft,{id:'',name:entry.name+'（副本）',startAt:'',endAt:'',log:[]});
-    delete planDraft.fixedMembers;
     delete planDraft.audienceTime;
   }
   go('#/plans/edit');
@@ -2271,11 +2353,11 @@ function planForm(entry) {
   const markets=planRegionChoices(planOffering(entry.offering));
   const mode=shelfMode(entry);
   const group=shelfGroup(entry);
-  const groupItems=groups.filter(group=>group.type===mode).map(group=>[
+  const groupItems=groups.filter(group=>group.type==='rule').map(group=>[
     group.id,group.id+' · '+group.name+(group.status==='已停用'?'（已停用）':group.failed?'（名单不可用）':'')
   ]);
   const help=mode==='all'?'向投放范围内符合购买资格的用户展示。':
-    mode==='rule'?'按最新成功快照筛选，购买时仍需符合 Offer 资格。':'确认上架时锁定名单，购买时仍需符合 Offer 资格。';
+    '向规则分组最新名单内符合购买资格的用户展示。';
   return `<div class="stack">
     ${commercialSection('订阅优惠',`<div class="form-grid two">
       <div class="wide">${input('name','配置名称',entry.name,'maxlength="60" required placeholder="仅后台可见"')}</div>
@@ -2286,9 +2368,9 @@ function planForm(entry) {
       ${select('region','展示地区',[all(markets.length?'请选择':'先选择优惠'),...markets],entry.region,markets.length?'required':'disabled')}
       ${select('display','展示页面',planCatalogPages,entry.display)}
       ${select('audience','展示人群',shelfAudiences,mode)}
-      ${mode!=='all'?select('audienceId',mode==='rule'?'规则分组':'固定名单',[all('请选择'),...groupItems],entry.audienceId||'','required'):''}
+      ${mode==='rule'?select('audienceId','规则分组',[all('请选择'),...groupItems],entry.audienceId||'','required'):''}
     </div><p class="form-text">${help}</p>
-    ${group?`<p class="form-text">名单时间 ${esc(displayGroupTime(group.time))} · 所选地区 ${shelfMembers(entry).length} 个账号</p>`:''}`)}
+    ${group?`<p class="form-text">名单时间 ${esc(displayGroupTime(group.time))} · 所选地区 ${shelfMemberCount(entry,group)} 个账号</p>`:''}`)}
     ${commercialSection('上下架排期',`<div class="form-grid two">
       ${select('mode','上架方式',['立即上架','定时上架'],entry.mode)}
       ${entry.mode==='定时上架'?input('startAt','上架时间（UTC）',entry.startAt,'type="datetime-local" required'):''}
@@ -2368,7 +2450,6 @@ function previewPlan() {
   collectPlan();
   const error=validatePlan(planDraft);
   if (error) {planError(error);return;}
-  planDraft.audiencePreview=shelfMode(planDraft)==='fixed'?JSON.stringify([shelfGroup(planDraft).time,shelfMembers(planDraft)]):'';
   planDraft.step=1;
   planDraft.error='';
   renderPlanEditor();
@@ -2379,21 +2460,14 @@ function savePlan(publish) {
   if(!draft) return;
   const error=validatePlan(draft,!publish);
   if (error) {planError(error);return;}
-  if(publish&&shelfMode(draft)==='fixed'&&draft.audiencePreview!==JSON.stringify([shelfGroup(draft).time,shelfMembers(draft)])) {
-    draft.step=0;
-    draft.error='固定名单已变化，请重新预览并确认。';
-    renderPlanEditor();
-    return;
-  }
   if (draft.id && planById(draft.id)?.status!=='草稿') {notify('该配置状态已变化，请回到列表');return;}
   const id=draft.id||'P-'+(Math.max(1000,...plans.map(plan=>Number(plan.id.slice(2))))+1);
   const status=!publish?'草稿':draft.mode==='定时上架'?'待上架':'已上架';
   const time=timestamp();
-  const {step,error:previousError,audiencePreview,...fields}=draft;
+  const {step,error:previousError,...fields}=draft;
   const group=shelfGroup(draft);
   const entry={...fields,id,name:draft.name.trim(),status,
     audienceName:group?.name||'',audienceTime:group?.time||'',
-    ...(publish&&shelfMode(draft)==='fixed'?{fixedMembers:shelfMembers(draft)}:{}),
     startAt:publish&&draft.mode==='立即上架'?new Date().toISOString().slice(0,16):draft.startAt,
     log:[...draft.log,[time,publish?draft.mode:'保存草稿']]};
   plans=draft.id?plans.map(plan=>plan.id===id?entry:plan):[entry,...plans];
@@ -3190,8 +3264,8 @@ function groupReferenceList(group) {
     ['待发送','执行中','待生效','生效中'].includes(outreachDisplayState(record)));
   const pendingTasks=batchTasks.filter(task=>!task.issued&&(task.sourceGroupId===group.id||
     (!task.sourceGroupId&&task.sourceLabel?.startsWith(group.id+' · '))));
-  const activePlacements=plans.filter(plan=>planTypes.includes(plan.type)&&plan.audienceId===group.id&&
-    shelfMode(plan)!=='all'&&['待上架','已上架'].includes(plan.status));
+  const activePlacements=plans.filter(plan=>isSupportedPlan(plan)&&shelfGroup(plan)?.id===group.id&&
+    ['待上架','已上架'].includes(plan.status));
   return [
     ...group.refs,
     ...activePlacements.map(plan=>'订阅优惠上架 · '+plan.name),
@@ -3447,11 +3521,14 @@ function handleAction(action, id) {
     case 'sort-preview':wizard.sort=wizard.sort==='desc'?'asc':'desc';wizard.previewPage=1;renderWizard();break;
     case 'preview-prev':wizard.previewPage--;renderWizard();break;
     case 'preview-next':wizard.previewPage++;renderWizard();break;
-    case 'pick-none':wizard.selected.clear();renderWizard();break;
-    case 'pick-all':wizard.selected=new Set(wizard.preview.map(user=>user.id));renderWizard();break;
-    case 'pick-page':
-      main.querySelectorAll('[data-member]').forEach(e=>wizard.selected.add(e.dataset.member));
-      renderWizard();break;
+    case 'remove-fixed-entry': {
+      const index=Number(id),item=wizard.fixedEntries[index];
+      if (!item) break;
+      wizard.fixedEntries.splice(index,1);
+      wizard.error='';
+      renderWizard();
+      break;
+    }
     case 'close-dialog':modal.close();break;
     case 'confirm-dialog':
       if (dialogAction?.()!==false) modal.close();
@@ -3514,10 +3591,6 @@ document.addEventListener('change',async event=>{
     const ids=e.dataset.check==='all'?[...main.querySelectorAll('[data-check=user]')].map(input=>input.value):[e.value];
     for (const id of ids) { if(e.checked)checked.add(id);else checked.delete(id); }
     renderUsers();return;
-  }
-  if (e.matches('[data-member]')) {
-    if(e.checked)wizard.selected.add(e.dataset.member);else wizard.selected.delete(e.dataset.member);
-    renderWizard();return;
   }
   if(e.matches('[data-outreach-image]')) {await selectDemoImage(e);return;}
   if(e.matches('[data-banner-preview]')) {
@@ -3584,11 +3657,19 @@ document.addEventListener('change',async event=>{
   }
   if (e.id==='group-file' && e.files[0]) {
     const file=e.files[0], current=wizard;
+    const request={};
+    current.fileRequest=request;
+    current.fileLoading=true;
     try {
       const imported=await file.text();
-      if (current!==wizard || navPath()[1]!=='new') return;
-      current.importIds=imported;current.fileName=file.name;current.error='';renderWizard();
-    } catch { current.error='文件读取失败，请重新选择。';renderWizard(); }
+      if (current.fileRequest!==request) return;
+      current.importIds=imported;current.fileName=file.name;current.error='';
+    } catch {
+      if (current.fileRequest!==request) return;
+      current.error='文件读取失败，请重新选择。';
+    }
+    current.fileLoading=false;
+    if (current===wizard && navPath()[1]==='new') renderWizard();
     return;
   }
 });
@@ -3596,7 +3677,20 @@ document.addEventListener('submit',event=>{
   event.preventDefault();
   const form=event.target;
   if (form.dataset.search) applySearch(form);
-  else if (form.matches('[data-preview-search]')) {
+  else if (form.matches('[data-fixed-add]')) {
+    const values=pastedIdentifiers(formValues(form).identifier);
+    if (values.length!==1) {
+      wizard.error='请填写一个用户 ID 或邮箱。';
+    } else if (wizard.fixedEntries.some(row=>row.value.toLowerCase()===values[0].toLowerCase())) {
+      wizard.error='该用户 ID 或邮箱已在名单中。';
+    } else {
+      wizard.fixedEntries.push({value:values[0],source:'手动添加'});
+      wizard.query='';
+      wizard.previewPage=Math.ceil(wizard.fixedEntries.length/wizard.previewSize);
+      wizard.error='';
+    }
+    renderWizard();
+  } else if (form.matches('[data-preview-search]')) {
     wizard.query=formValues(form).lookup;wizard.previewPage=1;renderWizard();
   } else if (form.id==='benefit-form' && !benefit.step) previewBenefit();
   else if(form.id==='batch-form') submitBatch();
