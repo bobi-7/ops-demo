@@ -132,7 +132,6 @@ dialog.drawer{margin:0 0 0 auto;inset:0 0 0 auto;max-height:100%;height:100%;wid
 .group-table .table-scroll{scrollbar-width:none}
 .group-table .table-scroll::-webkit-scrollbar{display:none}
 .group-table td.group-name{font-weight:600;min-width:168px}
-.group-table td.group-count{font-variant-numeric:tabular-nums;font-weight:600;color:#303133}
 .group-scrollbar{position:sticky;bottom:0;z-index:3;display:flex;align-items:center;gap:12px;padding:6px 15px;background:#fcfcfd;border-top:1px solid var(--line);color:var(--muted);font-size:12px}
 .group-scrollbar input{flex:1;min-width:0;appearance:none;margin:6px 0;cursor:ew-resize;background:#edf0f4;height:8px;border-radius:8px}
 .group-scrollbar input::-webkit-slider-thumb{appearance:none;width:var(--thumb,64px);height:8px;border-radius:8px;background:#8797af}
@@ -489,7 +488,7 @@ let detailTab = 'plan';
 let detailBack = '#/users';
 let orderBack = '#/orders';
 let wizard;
-let openGroupDetailId;
+let groupMemberQuery=null;
 let benefit;
 let notification;
 let notificationRoute='';
@@ -709,7 +708,6 @@ function userPlanHistory(user) {
   return [...subscriptions,...addOns].sort((a,b)=>b[2].localeCompare(a[2]));
 }
 function renderDetail(user) {
-  const userGroups = groups.filter(group => group.status !== '已停用' && group.members.includes(user.id));
   const navs = [['plan','订阅与权益'],['devices','设备'],['groups','用户分组']];
   const tabsHtml = `<div class="section-tabs" role="tablist">${navs.map(([id,label]) =>
     `<button type="button" role="tab" data-action="detail-tab" data-id="${id}" aria-selected="${id===detailTab}">${label}</button>`).join('')}</div>`;
@@ -722,8 +720,9 @@ function renderDetail(user) {
     ]));
     body=block('设备绑定历史',table(['产品系列','型号','设备 SN','激活时间','本次绑定时间','绑定状态','解绑时间','解绑方式'],history));
   } else if (detailTab === 'groups') {
-    body = block('用户分组',table(['分组编号','分组名称','分组标签','名单时间'],userGroups.map(group => [
-      group.id,group.name,htmlCell(group.tags.map(t=>tag(t)).join('') || '—'),displayGroupTime(group.time)
+    const userGroups=groups.filter(group=>group.status!=='已停用' && !group.failed && userMatchesGroup(user,group));
+    body = block('用户分组',table(['分组编号','分组名称','分组标签'],userGroups.map(group => [
+      group.id,group.name,htmlCell(group.tags.map(t=>tag(t)).join('') || '—')
     ])));
   } else {
     const quotas = [['AI 问答（AI 管家）',user.ask],['AI 识别',user.identify]];
@@ -850,9 +849,7 @@ function criterionValue(user, field, devices) {
     default: return user.groupStats[field] ?? user[field];
   }
 }
-function ruleUsers(group) {
-  const rules=groupedRules(group.rules);
-  return users.filter(user=>{
+function ruleMatchesUser(user,group,rules) {
     const devices=bound(user,group.series);
     if (group.series && !devices.length) return false;
     const matches=[...rules].map(([field,picks])=>{
@@ -867,16 +864,24 @@ function ruleUsers(group) {
         fieldMatches(criterionValue(user,field,devices));
     });
     return !matches.length || (group.match==='any'?matches.some(Boolean):matches.every(Boolean));
-  });
+}
+function ruleUsers(group) {
+  const rules=groupedRules(group.rules);
+  return users.filter(user=>ruleMatchesUser(user,group,rules));
+}
+function userMatchesGroup(user,group) {
+  if (group.type==='rule') return ruleMatchesUser(user,group,groupedRules(group.rules));
+  if (group.series && !bound(user,group.series).length) return false;
+  return fixedGroupInputs(group).some(item=>item.id?item.id===user.id:item.value.toLowerCase()===user.id.toLowerCase() ||
+    (item.value.toLowerCase()===user.email.toLowerCase() &&
+      users.filter(u=>u.email.toLowerCase()===item.value.toLowerCase()).length===1));
 }
 function loadGroups() {
   try {
     const saved = JSON.parse(localStorage.getItem(groupKey));
     if (Array.isArray(saved)) return saved;
   } catch {}
-  return initialGroups.map(group => ({
-    ...group, members: group.members || ruleUsers(group).map(user=>user.id)
-  }));
+  return structuredClone(initialGroups);
 }
 let groups = loadGroups();
 function saveGroups() {
@@ -892,8 +897,6 @@ function conditionText(group) {
   return [group.series || '全部系列',conditions.join(group.match==='any'?' 或 ':' 且 ')].filter(Boolean).join(' · ');
 }
 function groupById(id) { return groups.find(group=>group.id===id); }
-// Keep the recorded instant independent of the date labels shown in the prototype.
-const displayGroupTime=value=>value?.replace(/ UTC$/,'')||'—';
 function readStore(key, initial) {
   try {
     const stored=JSON.parse(localStorage.getItem(key));
@@ -1018,9 +1021,9 @@ function groupActions(group) {
   const status=currentGroupStatus(group);
   if (status === '已停用') return `<a href="#/groups/${group.id}">查看</a>`;
   if (status === '已引用') return `<a href="#/groups/${group.id}">查看</a>`+
-    action('导出','export-group')+action('复制新建','copy-group')+action('停用','stop-group','danger');
+    action('复制新建','copy-group')+action('停用','stop-group','danger');
   return `<a href="#/groups/${group.id}">查看</a>`+action('编辑','edit-group')+
-    action('导出','export-group')+action('删除','delete-group','danger');
+    action('删除','delete-group','danger');
 }
 let groupScrollLeft=0;
 function syncGroupScroll() {
@@ -1041,12 +1044,11 @@ function renderGroups() {
   const rows=pageOf('groups',data).map(group=>[
     htmlCell(`<a href="#/groups/${group.id}">${esc(group.name)}</a>`,'group-name'),
     group.id,
-    htmlCell(esc(group.memberInputs?.length??group.members.length),'group-count'),
-    htmlCell(statusTag(currentGroupStatus(group))+(group.failed?' '+tag('计算失败','orange'):'')),
+    htmlCell(statusTag(currentGroupStatus(group))),
     groupLabels(group.type),htmlCell(compactTags(group.tags)),
     htmlCell(esc(conditionText(group)),'wrap'),
     htmlCell(esc(groupReferenceList(group).join('、'))||'—','wrap'),
-    htmlCell(esc(group.desc||'—'),'wrap'),group.created,displayGroupTime(group.time),
+    htmlCell(esc(group.desc||'—'),'wrap'),group.created,
     htmlCell(groupActions(group),'actions')
   ]);
   main.innerHTML=crumb('用户管理','用户分组')+pageHead('用户分组',button('管理标签','manage-tags')+button('＋ 新建分组','new-group','primary'))+`
@@ -1056,7 +1058,7 @@ function renderGroups() {
       ${range('made','创建时间',q)}
       </div><div class="button-row filter-actions"><button type="submit" class="button primary">搜索</button>${button('重置','reset-groups')}</div>
       <p class="error" data-filter-error hidden></p></form>
-    <section class="panel group-table" aria-label="分组列表">${table(['分组名称','分组编号','人数','状态','类型','分组标签','条件摘要','引用模块','定义描述','创建时间','名单时间',{html:'操作',cls:'actions'}],rows)}
+    <section class="panel group-table" aria-label="分组列表">${table(['分组名称','分组编号','状态','类型','分组标签','条件摘要','引用模块','定义描述','创建时间',{html:'操作',cls:'actions'}],rows)}
       <div class="group-scrollbar"><span>横向滚动</span><input type="range" id="groups-scroll-bar" min="0" max="1" value="0" step="1" aria-label="横向滚动分组列表"></div>
       ${pager('groups',data.length)}</section>`;
   const scroll=main.querySelector('.group-table .table-scroll');
@@ -1078,34 +1080,43 @@ function memberRows(list,series) {
 }
 const previewColumns = ['用户 ID','邮箱','地区','产品系列','当前套餐','绑定设备数','最近登录时间'];
 const fixedGroupColumns=['录入的用户 ID 或邮箱',...previewColumns];
-function groupMemberItems(group) {
-  return group.memberInputs??group.members.map(id=>({value:id,id}));
+function fixedGroupInputs(group) {
+  return group.memberInputs??(group.members||[]).map(id=>({value:id,id}));
 }
-function visibleGroupAccount(item,series) {
-  const user=item.id?memberById(item.id):null;
-  return user && (!series || bound(user,series).length) ? user : null;
+function groupMemberItems(group) {
+  if (group.type==='fixed') return resolveFixedInputs(fixedGroupInputs(group),group.series);
+  return ruleUsers(group).map(user=>({value:user.id,id:user.id}));
+}
+function loadGroupMembers(group) {
+  paging['group-members']=1;
+  groupMemberQuery=group.failed?{id:group.id,error:'本次名单查询失败，请重试。'}
+    :{id:group.id,items:groupMemberItems(group),time:new Date().toLocaleString('sv-SE')};
+  renderGroupDetail(group);
+}
+function groupMembersPanel(group) {
+  const query=groupMemberQuery?.id===group.id?groupMemberQuery:null;
+  if (!query) return block('用户名单',`<p class="small muted">按当前规则或已录入的账号查询。</p>${linkAction('查看用户名单','load-group-members',group.id,'primary')}`);
+  const refresh=linkAction(query.error?'重试':'刷新名单','load-group-members',group.id);
+  if (query.error) return block('用户名单',`<p class="error" role="alert">${esc(query.error)}</p>${refresh}`);
+  const fixed=group.type==='fixed';
+  const rows=pageOf('group-members',query.items).flatMap(item=>{
+    const user=item.id?memberById(item.id):null;
+    const details=user?memberRows([user],group.series)[0]:previewColumns.map(()=>'');
+    return fixed?[[item.value,...details]]:user?[details]:[];
+  });
+  const tools=`<div class="split"><p class="small muted">本次查询 ${query.items.length} 项 · ${esc(query.time)}</p>
+    <div class="button-row">${refresh}${query.items.length?linkAction('导出本次名单','export-group',group.id):''}</div></div>`;
+  const list=query.items.length?table(fixed?fixedGroupColumns:previewColumns,rows)+pager('group-members',query.items.length)
+    :'<p class="empty">本次未查到符合条件的用户。</p>';
+  return block('用户名单',tools+list);
 }
 function renderGroupDetail(group) {
-  if (openGroupDetailId!==group.id) {
-    openGroupDetailId=group.id;
-    paging['group-members']=1;
-    sizes['group-members']=50;
-  }
-  const items=groupMemberItems(group);
-  const currentPage=pageOf('group-members',items);
-  const hasInputs=Array.isArray(group.memberInputs);
-  const listRows=currentPage.flatMap(item=>{
-    const user=visibleGroupAccount(item,hasInputs?group.series:'');
-    const details=user?memberRows([user],group.series)[0]:previewColumns.map(()=>'');
-    return hasInputs?[[item.value,...details]]:user?[details]:[];
-  });
   main.innerHTML=crumb('用户管理','分组详情',groupTitle)+pageHead('分组详情',button('返回分组列表','go-groups'))+`
     <div class="stack">
       ${block(group.name,infos([['分组编号',group.id],['类型',groupLabels(group.type)],['状态',currentGroupStatus(group)],
-        ['人数',items.length],['名单时间',displayGroupTime(group.time)],['引用模块',groupReferenceList(group).join('、')],['分组标签',group.tags.join('、')],['定义描述',group.desc]]))}
-      ${group.failed?'<div class="callout warn">本次计算失败，以下为最近一次成功名单。</div>':''}
+        ['创建时间',group.created],['引用模块',groupReferenceList(group).join('、')],['分组标签',group.tags.join('、')],['定义描述',group.desc]]))}
       ${block('分组条件',`<p class="small" style="margin:0">${esc(conditionText(group))}</p>`)}
-      ${block('用户名单',table(hasInputs?fixedGroupColumns:previewColumns,listRows)+pager('group-members',items.length))}
+      ${groupMembersPanel(group)}
     </div>`;
 }
 
@@ -1115,8 +1126,8 @@ function wizardDraft(source=null,editing=false) {
     match:'all',legacyMatch:source?.match==='any',rules:editableRules(source?.rules),category:'全部',
     name:source ? editing ? source.name : source.name+' 副本' : '',desc:source?.desc || '',
     tags:new Set(source?.tags || []),importIds:'', fileName:'', step:1,
-    fixedEntries:source?groupMemberItems(source).map(item=>({...item,source:'已保存'})):[],
-    appliedImport:'', duplicateImports:0, preview:[],query:'',previewPage:1,previewSize:50,sort:'desc',error:''
+    fixedEntries:source?.type==='fixed'?fixedGroupInputs(source).map(item=>({...item,source:'已保存'})):[],
+    appliedImport:'', duplicateImports:0,query:'',previewPage:1,previewSize:50,error:''
   };
 }
 function newWizard(source=null,editing=false) {
@@ -1170,7 +1181,7 @@ function ruleCatalog() {
       <header class="catalog-header"><h3>筛选条件</h3><span class="small muted">不同条件全部满足 · 时间按 UTC，北京时间 08:00 换日</span></header>
       <div class="catalog-tabs" aria-label="主维度">${categories}</div>
       <table class="criteria-table"><thead><tr><th scope="col">主维度</th><th scope="col">子维度</th><th scope="col">取值</th></tr></thead>${bodies}</table>
-      ${w.legacyMatch?'<p class="padded small muted" style="margin:0">原分组使用任一满足，本次按全部满足重新预览。</p>':''}
+      ${w.legacyMatch?'<p class="padded small muted" style="margin:0">原分组使用任一满足，本次按全部满足保存。</p>':''}
       ${legacy?'<p class="padded small muted" style="margin:0">历史取值保留在已选条件。首期未开放的条件需先移除。</p>':''}
     </section>${selectedConditions()}</div>`;
 }
@@ -1194,7 +1205,7 @@ function wizardSettings() {
     </section>`}
   </div>`;
 }
-function fixedGroupSnapshot(w) {
+function resolveFixedInputs(entries,series) {
   const byId=new Map(users.map(user=>[user.id.toLowerCase(),user]));
   const byEmail=new Map();
   for (const user of users) {
@@ -1203,10 +1214,10 @@ function fixedGroupSnapshot(w) {
     byEmail.set(key,byEmail.has(key)?null:user);
   }
   // Keep every entered item. Existing business IDs remain stable if the account changes email.
-  return w.fixedEntries.map(row=>{
+  return entries.map(row=>{
     const key=row.value.toLowerCase();
     const user=row.id?byId.get(row.id.toLowerCase()):key.includes('@')?byEmail.get(key):byId.get(key);
-    const id=user && (!w.series || bound(user,w.series).length) ? user.id : undefined;
+    const id=user && (!series || bound(user,series).length) ? user.id : undefined;
     return {value:row.value,id};
   });
 }
@@ -1245,52 +1256,34 @@ function wizardPreviewPager(w,pages,total) {
     <button class="button" type="button" data-action="preview-prev" ${w.previewPage<=1?'disabled':''}>‹</button>
     <button class="button" type="button" data-action="preview-next" ${w.previewPage>=pages?'disabled':''}>›</button></div>`;
 }
-function wizardPreview() {
-  const w=wizard;
-  if (w.type==='fixed') return fixedListPreview();
-  const matching=w.preview.filter(user=>includes(user.id,w.query)||includes(user.email,w.query))
-    .sort((a,b)=>(w.sort==='desc'?b.login.localeCompare(a.login):a.login.localeCompare(b.login))||a.id.localeCompare(b.id));
-  const pages=Math.max(1,Math.ceil(matching.length/w.previewSize));
-  w.previewPage=Math.min(pages,w.previewPage);
-  const start=(w.previewPage-1)*w.previewSize;
-  const columns=[...previewColumns.slice(0,-1),{
-    html:`<button type="button" class="link-button" data-action="sort-preview">最近登录时间 ${w.sort==='desc'?'↓':'↑'}</button>`
-  }];
-  return `<section class="panel wizard-preview">
-    <div class="table-header"><strong>命中 ${w.preview.length} 人</strong></div>
-    <div class="padded" style="padding-top:0"><div class="small muted">${esc(conditionText(w))}</div>
-      <form data-preview-search class="preview-tools form-space">${input('lookup','名单内搜索',w.query,'placeholder="用户 ID / 邮箱"')}
-        <button type="submit" class="button">搜索</button></form>
-    </div>
-    ${table(columns,memberRows(matching.slice(start,start+w.previewSize),w.series))}
-    ${wizardPreviewPager(w,pages,matching.length)}
-  </section>`;
-}
 function wizardCompletion() {
   const w=wizard;
   return block('分组信息',`<div class="stack">
     <div class="group-name-input">${input('name','分组名称',w.name,'data-wizard placeholder="请输入分组名称"')}</div>
     <label class="group-description"><span>定义描述</span><textarea class="control" name="desc" data-wizard placeholder="描述此分组的使用场景">${esc(w.desc)}</textarea></label>
     ${groupTagField()}
-    <div class="callout">${groupLabels(w.type)} · ${w.series||'全部系列'} · ${w.type==='rule'?w.preview.length:w.fixedEntries.length} 项</div>
+    <div class="callout">${groupLabels(w.type)} · ${w.series||'全部系列'}${w.type==='fixed'?' · '+w.fixedEntries.length+' 项录入值':''}</div>
   </div>`);
 }
 function renderWizard() {
   if (!wizard) wizard=wizardDraft();
   const w=wizard;
   const title=w.editing?'编辑用户分组':'新建用户分组';
+  const steps=w.type==='fixed'?['配置分组','核对名单','命名生成']:['配置规则','命名生成'];
+  const finalStep=w.step===steps.length;
+  const bodies=w.type==='fixed'?[wizardSettings,fixedListPreview,wizardCompletion]:[wizardSettings,wizardCompletion];
   main.innerHTML=crumb('用户管理',title,groupTitle)+pageHead(title)+`
     <div class="group-wizard">
-      <ol class="panel wizard-steps" aria-label="创建步骤">${['配置分组',w.type==='fixed'?'核对名单':'预览名单','命名生成'].map((label,i)=>
+      <ol class="panel wizard-steps" aria-label="创建步骤">${steps.map((label,i)=>
         `<li class="wizard-step ${w.step===i+1?'current':w.step>i+1?'done':''}" ${w.step===i+1?'aria-current="step"':''}>
         <span class="step-number" aria-hidden="true">${w.step>i+1?'✓':i+1}</span><span>${label}</span></li>`).join('')}</ol>
-      <div id="wizard-body">${[wizardSettings,wizardPreview,wizardCompletion][w.step-1]()}</div>
+      <div id="wizard-body">${bodies[w.step-1]()}</div>
       <div class="panel wizard-footer">
         <div id="wizard-error">${w.error?`<p class="error" role="alert">${esc(w.error)}</p>`:''}</div>
         <div class="button-row">
           ${button('取消','go-groups')}
           ${w.step>1?button('上一步','wizard-prev'):''}
-          ${button(w.step===3?(w.editing?'保存分组':'生成分组'):w.step===1?(w.type==='fixed'?'核对名单':'预览名单'):'下一步','wizard-next','primary')}
+          ${button(finalStep?(w.editing?'保存分组':'生成分组'):w.type==='fixed'&&w.step===1?'核对名单':'下一步','wizard-next','primary')}
         </div>
       </div>
     </div>`;
@@ -1304,13 +1297,8 @@ function refreshGroupSettings(action,id) {
   const control=[...body.querySelectorAll('[data-action]')].find(e=>e.dataset.action===action&&e.dataset.id===id);
   control?.focus({preventScroll:true});
 }
-function updatePreview() {
-  const w=wizard;
-  w.query=''; w.previewPage=1; w.sort='desc';
-  if (w.type==='rule') {
-    w.preview=ruleUsers(w);
-    return;
-  }
+function updateFixedInputs(w) {
+  w.query=''; w.previewPage=1;
   if (w.importIds!==w.appliedImport) {
     w.fixedEntries=w.fixedEntries.filter(row=>row.source!=='导入');
     const existing=new Set(w.fixedEntries.map(row=>row.value.toLowerCase()));
@@ -1339,28 +1327,25 @@ function wizardNext() {
     } else if (w.type==='rule' && !w.series && !w.rules.length) {
       w.error='请选择一个产品系列或至少一个筛选条件。';
     } else if (w.type==='rule' && w.rules.some(rule=>rule.op!=='preset'||!firstReleaseGroupFields.has(rule.field))) {
-      w.error='请移除首期未开放的条件，或改用首期预设取值后再预览。';
+      w.error='请移除首期未开放的条件，或改用首期预设取值后保存。';
     } else {
-      updatePreview();
+      if (w.type==='fixed') updateFixedInputs(w);
       w.step++;
     }
-  } else if (w.step===2) {
-    if (w.type==='fixed' && !w.fixedEntries.length) w.error='请至少录入一个用户 ID 或邮箱。';
+  } else if (w.type==='fixed' && w.step===2) {
+    if (!w.fixedEntries.length) w.error='请至少录入一个用户 ID 或邮箱。';
     else w.step++;
   } else if (!w.name.trim()) {
     w.error='请输入分组名称。';
   } else {
-    const memberInputs=w.type==='fixed'?fixedGroupSnapshot(w):undefined;
-    const members=memberInputs
-      ? [...new Set(memberInputs.flatMap(item=>item.id?[item.id]:[]))]
-      : w.preview.map(user=>user.id);
+    const memberInputs=w.type==='fixed'?w.fixedEntries.map(({value,id})=>({value,id})):undefined;
     const current=groupById(w.editing);
     const group={
       id:current?.id||makeGroupId(),name:w.name.trim(),desc:w.desc.trim(),series:w.series,type:w.type,match:w.match,
       rules:w.type==='rule'?w.rules.map(rule=>({...rule})):[],
       tags:[...w.tags].filter(name=>tagCatalog.includes(name)),
-      time:timestamp(),created:current?.created||timestamp().slice(0,10),status:'未引用',refs:[],
-      members,memberInputs
+      created:current?.created||timestamp().slice(0,10),status:'未引用',refs:[],
+      ...(memberInputs?{memberInputs}:{})
     };
     groups=current?groups.map(entry=>entry.id===current.id?group:entry):[group,...groups];
     saveGroups();
@@ -1413,9 +1398,11 @@ function exportUserDialog() {
   });
 }
 function exportGroup(group) {
-  const hasInputs=Array.isArray(group.memberInputs);
-  const rows=groupMemberItems(group).flatMap(item=>{
-    const user=visibleGroupAccount(item,hasInputs?group.series:'');
+  const query=groupMemberQuery?.id===group.id?groupMemberQuery:null;
+  if (!query?.items) return;
+  const hasInputs=group.type==='fixed';
+  const rows=query.items.flatMap(item=>{
+    const user=item.id?memberById(item.id):null;
     const detail=user
       ? [user.id,user.email,user.region,group.series||seriesOf(user),currentPlanText(user),bound(user,group.series).length,user.login]
       : previewColumns.map(()=>'');
@@ -1824,13 +1811,17 @@ function freshBatch() {
 function buildBatchReport(entry) {
   let sourceLabel='导入用户 ID';
   let inputIds=[];
+  const excluded=[];
   if(entry.source==='group') {
     const group=groupById(entry.groupId);
     if(!group) return {error:'请选择一个用户分组。'};
     if(group.status==='已停用') return {error:'该分组已停用，请更换分组。'};
-    if(group.failed) return {error:'该分组名单计算失败，请重新计算或更换分组。'};
+    if(group.failed) return {error:'本次名单查询失败，请重试或更换分组。'};
     sourceLabel=group.id+' · '+group.name;
-    inputIds=group.type==='rule'?ruleUsers(group).map(user=>user.id):group.members;
+    for(const item of groupMemberItems(group)) {
+      if(item.id) inputIds.push(item.id);
+      else excluded.push({uid:item.value,reason:'账号不存在或不在分组范围'});
+    }
   } else {
     inputIds=entry.ids.trim().split(/[\s,，;；]+/).filter(Boolean)
       .map(id=>id.replace(/^"|"$/g,'').toUpperCase()).filter(Boolean);
@@ -1839,7 +1830,7 @@ function buildBatchReport(entry) {
     if(!inputIds.length) return {error:'请粘贴用户 ID 或上传名单。'};
   }
   const accounts=[];
-  const excluded=[];
+  const unresolvedCount=excluded.length;
   const uniqueIds=[...new Set(inputIds)];
   for(const uid of uniqueIds) {
     const user=memberById(uid);
@@ -1851,7 +1842,7 @@ function buildBatchReport(entry) {
       accounts.push(user);
     }
   }
-  return {sourceLabel,inputCount:inputIds.length,duplicates:inputIds.length-uniqueIds.length,accounts,excluded};
+  return {sourceLabel,inputCount:inputIds.length+unresolvedCount,duplicates:inputIds.length-uniqueIds.length,accounts,excluded};
 }
 function batchAccountPreview(report,isCode=false) {
   return `<div class="batch-counts" aria-label="名单校验结果">
@@ -2263,8 +2254,7 @@ function shelfAudienceError(entry) {
   const group=shelfGroup(entry);
   if(!group) return '请选择有效的规则分组。';
   if(group.status==='已停用') return '所选规则分组已停用，请更换。';
-  if(group.failed||!Array.isArray(group.members)) return '名单当前不可用，请重算或更换。';
-  if(!group.time) return '规则分组尚无可用快照。';
+
   return '';
 }
 function shelfAudienceText(entry) {
@@ -2275,18 +2265,9 @@ function shelfAudienceText(entry) {
 function shelfRegions(entry) {
   return entry.region==='全量'?planOffering(entry.offering)?.markets||[]:[entry.region];
 }
-function shelfMemberCount(entry,group) {
-  const markets=shelfRegions(entry);
-  const members=Array.isArray(group.members)?group.members:[];
-  return new Set(members.filter(uid=>markets.includes(memberById(uid)?.region))).size;
-}
 function shelfAudienceRows(entry) {
   const group=shelfGroup(entry);
-  return [['展示人群',shelfAudienceText(entry)],...(group?[
-    ['分组编号',group.id],
-    ['名单时间',displayGroupTime(group.time)],
-    ['快照账号数',shelfMemberCount(entry,group)+' 人（地区范围内）']
-  ]:[])];
+  return [['展示人群',shelfAudienceText(entry)],...(group?[['分组编号',group.id]]:[])];
 }
 function shelfConflicts(entry) {
   const offering=planOffering(entry.offering);
@@ -2352,12 +2333,11 @@ function planOfferingField(entry) {
 function planForm(entry) {
   const markets=planRegionChoices(planOffering(entry.offering));
   const mode=shelfMode(entry);
-  const group=shelfGroup(entry);
   const groupItems=groups.filter(group=>group.type==='rule').map(group=>[
     group.id,group.id+' · '+group.name+(group.status==='已停用'?'（已停用）':group.failed?'（名单不可用）':'')
   ]);
   const help=mode==='all'?'向投放范围内符合购买资格的用户展示。':
-    '向规则分组最新名单内符合购买资格的用户展示。';
+    '向规则分组规则且符合购买资格的用户展示。';
   return `<div class="stack">
     ${commercialSection('订阅优惠',`<div class="form-grid two">
       <div class="wide">${input('name','配置名称',entry.name,'maxlength="60" required placeholder="仅后台可见"')}</div>
@@ -2369,8 +2349,7 @@ function planForm(entry) {
       ${select('display','展示页面',planCatalogPages,entry.display)}
       ${select('audience','展示人群',shelfAudiences,mode)}
       ${mode==='rule'?select('audienceId','规则分组',[all('请选择'),...groupItems],entry.audienceId||'','required'):''}
-    </div><p class="form-text">${help}</p>
-    ${group?`<p class="form-text">名单时间 ${esc(displayGroupTime(group.time))} · 所选地区 ${shelfMemberCount(entry,group)} 个账号</p>`:''}`)}
+    </div><p class="form-text">${help}</p>`)}
     ${commercialSection('上下架排期',`<div class="form-grid two">
       ${select('mode','上架方式',['立即上架','定时上架'],entry.mode)}
       ${entry.mode==='定时上架'?input('startAt','上架时间（UTC）',entry.startAt,'type="datetime-local" required'):''}
@@ -2467,7 +2446,7 @@ function savePlan(publish) {
   const {step,error:previousError,...fields}=draft;
   const group=shelfGroup(draft);
   const entry={...fields,id,name:draft.name.trim(),status,
-    audienceName:group?.name||'',audienceTime:group?.time||'',
+    audienceName:group?.name||'',
     startAt:publish&&draft.mode==='立即上架'?new Date().toISOString().slice(0,16):draft.startAt,
     log:[...draft.log,[time,publish?draft.mode:'保存草稿']]};
   plans=draft.id?plans.map(plan=>plan.id===id?entry:plan):[entry,...plans];
@@ -2648,8 +2627,8 @@ function selectableAudienceTags(form) {
 function outreachGroupIssue(form) {
   if(form.audience==='group') {
     const group=outreachGroup(form);
-    if(!group||!compatibleGroups(form).some(item=>item.id===group.id)||group.status==='已停用'||group.failed)
-      return '所选分组不可用，请更换分组或重新计算名单。';
+    if(!group||!compatibleGroups(form).some(item=>item.id===group.id)||group.status==='已停用')
+      return '所选分组不可用，请更换分组。';
   }
   return '';
 }
@@ -2661,7 +2640,7 @@ function audienceLabel(form) {
   if (form.audience==='tags') return outreachTagList.filter(([id])=>form.tagIds.includes(id)).map(([,name])=>name).join('、')||'—';
   if (form.audience==='group') {
     const group=outreachGroup(form);
-    return group ? group.name+'（'+group.members.length+' 人）':'分组不可用';
+    return group?.name||'分组不可用';
   }
   return '—';
 }
@@ -2703,7 +2682,8 @@ function updateOutreachStatus() {
     const first=f.channel==='push'?plannedPushAt(record):f.start+'T00:00';
     if(record.state==='待发布'&&first&&atUtc(first)<=Date.now()) {
       record.state='已发布';
-      record.log.push([timestamp(),outreachGroupIssue(f)?'到达计划时间，分组不可用，跳过本次触达':'到达计划时间']);
+      record.log.push([timestamp(),'到达计划时间']);
+      recordPushGroupExecution(record);
       changed=true;
     }
   }
@@ -2818,7 +2798,7 @@ function outreachAudienceFields(form) {
   const config=form.audience==='tags'?`<div class="field"><span class="label">受众标签（同时满足）</span><div class="outreach-targets">
     ${tags.map(([id,label,note])=>`<label class="check"><input type="checkbox" name="tagIds" value="${id}" ${form.tagIds.includes(id)?'checked':''}><span>${esc(label)} <span class="muted">· ${esc(note)}</span></span></label>`).join('')}</div></div>`:
     form.audience==='group'?select('groupId','用户分组',[all('请选择'),...compatibleGroups(form).map(group=>
-      [group.id,group.name+' · '+group.members.length+' 人'+(group.status==='已停用'?'（已停用）':group.failed?'（计算失败）':'')])],form.groupId):'';
+      [group.id,group.name+(group.status==='已停用'?'（已停用）':group.failed?'（计算失败）':'')])],form.groupId):'';
   return `<div class="outreach-form"><div class="readonly-box small"><strong>投放范围</strong>　${esc(outreachScope(form))}</div>
     ${select('audience','人群方式',items,form.audience,'data-outreach-refresh')}${config}
     ${form.audience==='group'?'<p class="form-text">实际触达人群取投放范围与所选分组的交集。</p>':''}</div>`;
@@ -2849,13 +2829,22 @@ function metricText(form,metrics) {
 }
 function outreachGroupPreview(form) {
   const group=form.audience==='group'?outreachGroup(form):null;
-  if (!group) return [];
-  const found=new Set(group.members.filter(id=>{
-    const user=memberById(id);
-    return user&&(form.region==='全量'||user.region===form.region)&&
-      (form.model===allModels||bound(user,form.model).length>0);
-  }));
-  return [['分组总人数',new Set(group.members).size+' 人'],['范围内预估人数',found.size+' 人'],['名单时间',displayGroupTime(group.time)]];
+  return group?[['分组编号',group.id],['名单获取','执行时按分组与投放范围取交集']]:[];
+}
+function recordPushGroupExecution(record) {
+  if (record.form.channel!=='push'||record.form.audience!=='group') return;
+  const form=record.form;
+  if (outreachGroupIssue(form)||outreachGroup(form).failed) {
+    record.log.push([timestamp(),'分组不可用，跳过本次触达']);
+    return;
+  }
+  const recipients=new Set();
+  for (const item of groupMemberItems(outreachGroup(form))) {
+    const user=item.id?memberById(item.id):null;
+    if (user&&(form.region==='全量'||user.region===form.region)&&
+        (form.model===allModels||bound(user,form.model).length>0)) recipients.add(user.id);
+  }
+  record.log.push([timestamp(),`执行时查询分组，范围内候选 ${recipients.size} 人`]);
 }
 function outreachReviewContent(form) {
   const note=form.channel==='push'?'同策略按账号去重，滚动 24 小时每个账号最多成功下发 1 条运营 Push。':
@@ -3005,6 +2994,7 @@ function saveOutreach(publish) {
   const record={id:before?.id||'ST-'+(Math.max(1000,...outreachRecords.map(row=>Number(row.id.slice(3))))+1),
     form:structuredClone(form),state,firstAt,lastAt:window?.last||'',created:before?.created||timestamp(),metrics:before?.metrics||{},
     log:[...(before?.log||[]),[timestamp(),publish?'发布策略':'保存草稿']]};
+  if (publish && state==='已发布') recordPushGroupExecution(record);
   outreachRecords=before?outreachRecords.map(row=>row.id===record.id?record:row):[record,...outreachRecords];
   writeStore(outreachKey,outreachRecords);
   outreachDraft=null;scope.strategies={};applied.strategies={};paging.strategies=1;
@@ -3497,6 +3487,7 @@ function handleAction(action, id) {
     case 'new-group':newWizard();break;
     case 'copy-group':if(group)newWizard(group);break;
     case 'edit-group':if(group&&currentGroupStatus(group)==='未引用')newWizard(group,true);break;
+    case 'load-group-members':if(group&&navPath()[1]===group.id)loadGroupMembers(group);break;
     case 'export-group':if(group)exportGroup(group);break;
     case 'stop-group':if(group&&currentGroupStatus(group)==='已引用')confirmGroup(group,'stop');break;
     case 'delete-group':if(group&&currentGroupStatus(group)==='未引用')confirmGroup(group,'delete');break;
@@ -3518,7 +3509,6 @@ function handleAction(action, id) {
     }
     case 'wizard-next':wizardNext();break;
     case 'wizard-prev':if(wizard.step>1)wizard.step--;wizard.error='';renderWizard();break;
-    case 'sort-preview':wizard.sort=wizard.sort==='desc'?'asc':'desc';wizard.previewPage=1;renderWizard();break;
     case 'preview-prev':wizard.previewPage--;renderWizard();break;
     case 'preview-next':wizard.previewPage++;renderWizard();break;
     case 'remove-fixed-entry': {
@@ -3699,6 +3689,7 @@ document.addEventListener('submit',event=>{
   else if (form.id==='banner-form') submitBanner();
 });
 window.addEventListener('hashchange',()=>{
+  groupMemberQuery=null;paging['group-members']=1;sizes['group-members']=50;
   if (modal.open) modal.close();
   if(navPath()[0]!=='batch-benefits'||navPath()[1]!=='new') batchDraft=null;
   batchResultFilter='';
